@@ -693,3 +693,119 @@ func TestApplyOnEmptyDatabase(t *testing.T) {
 		t.Errorf("fts matches = %d, %v", n, err)
 	}
 }
+
+// promoImage is a business promotion's banner, as a template header.
+func promoImage() *waE2E.ImageMessage {
+	return &waE2E.ImageMessage{
+		DirectPath:    proto.String("/v/t62.7118-24/promo"),
+		MediaKey:      []byte{1},
+		FileSHA256:    []byte{2},
+		FileEncSHA256: []byte{3},
+		FileLength:    proto.Uint64(3),
+	}
+}
+
+func businessEvent(stanza string, m *waE2E.Message) *events.Message {
+	v := dmEvent(stanza, "")
+	v.Message = m
+	v.Info.Chat = types.NewJID("14328161935493", types.HiddenUserServer)
+	v.Info.Sender = v.Info.Chat
+	return v
+}
+
+// The shape of a real promotion that live used to skip: a template
+// with an image header, body, footer and a URL button.
+func TestDecideBusinessTemplate(t *testing.T) {
+	tmpl := &waE2E.TemplateMessage_HydratedFourRowTemplate{
+		Title:               &waE2E.TemplateMessage_HydratedFourRowTemplate_ImageMessage{ImageMessage: promoImage()},
+		HydratedContentText: proto.String("10% off with code UAE55"),
+		HydratedFooterText:  proto.String("To opt-out, please reply 'STOP'"),
+		HydratedButtons: []*waE2E.HydratedTemplateButton{{
+			HydratedButton: &waE2E.HydratedTemplateButton_UrlButton{UrlButton: &waE2E.HydratedTemplateButton_HydratedURLButton{
+				DisplayText: proto.String("SHOP NOW"), URL: proto.String("https://shop.example/uae55"),
+			}},
+		}},
+	}
+	msg := &waE2E.Message{TemplateMessage: &waE2E.TemplateMessage{HydratedTemplate: tmpl}}
+	const want = "10% off with code UAE55\nTo opt-out, please reply 'STOP'\nSHOP NOW (https://shop.example/uae55)"
+
+	p := decide(businessEvent("T1", msg), nil)
+	if p.Action != actionInsert || p.Media == nil || p.Media.MessageType != 1 || p.Media.Caption != want {
+		t.Fatalf("with image: %+v media=%+v", p, p.Media)
+	}
+	if msg.GetTemplateMessage().GetHydratedTemplate().GetImageMessage().Caption != nil {
+		t.Error("the event's own message was modified")
+	}
+
+	// No header attachment → plain text.
+	tmpl.Title = nil
+	if p := decide(businessEvent("T2", msg), nil); p.Action != actionInsert || p.Media != nil || p.Text != want {
+		t.Errorf("text only: %+v", p)
+	}
+
+	// Nothing visible → still a skip.
+	empty := &waE2E.Message{TemplateMessage: &waE2E.TemplateMessage{HydratedTemplate: &waE2E.TemplateMessage_HydratedFourRowTemplate{}}}
+	if p := decide(businessEvent("T3", empty), nil); p.Action != actionSkip {
+		t.Errorf("empty template: %+v", p)
+	}
+}
+
+func TestDecideInteractiveAndButtons(t *testing.T) {
+	inter := &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
+		Header: &waE2E.InteractiveMessage_Header{
+			Title: proto.String("Eid offer"),
+			Media: &waE2E.InteractiveMessage_Header_ImageMessage{ImageMessage: promoImage()},
+		},
+		Body:   &waE2E.InteractiveMessage_Body{Text: proto.String("10% off")},
+		Footer: &waE2E.InteractiveMessage_Footer{Text: proto.String("Reply STOP")},
+		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
+			Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{{
+				Name:             proto.String("cta_url"),
+				ButtonParamsJSON: proto.String(`{"display_text":"SHOP NOW","url":"https://shop.example"}`),
+			}},
+		}},
+	}}
+	p := decide(businessEvent("I1", inter), nil)
+	if p.Action != actionInsert || p.Media == nil ||
+		p.Media.Caption != "Eid offer\n10% off\nReply STOP\nSHOP NOW (https://shop.example)" {
+		t.Errorf("interactive: %+v media=%+v", p, p.Media)
+	}
+
+	buttons := &waE2E.Message{ButtonsMessage: &waE2E.ButtonsMessage{
+		ContentText: proto.String("Your order is ready"),
+		FooterText:  proto.String("Meats and Cuts"),
+		Buttons: []*waE2E.ButtonsMessage_Button{{
+			ButtonText: &waE2E.ButtonsMessage_Button_ButtonText{DisplayText: proto.String("Track")},
+		}},
+	}}
+	if p := decide(businessEvent("B1", buttons), nil); p.Action != actionInsert || p.Media != nil ||
+		p.Text != "Your order is ready\nMeats and Cuts\nTrack" {
+		t.Errorf("buttons: %+v", p)
+	}
+}
+
+// A promotion lands like any captioned image: a new chat for an
+// unknown business, the banner queued, the text searchable.
+func TestApplyBusinessTemplate(t *testing.T) {
+	w, root := newTestWriter(t)
+	w.download = func(context.Context, downloadable) ([]byte, error) { return []byte("jpg"), nil }
+	msg := &waE2E.Message{TemplateMessage: &waE2E.TemplateMessage{HydratedTemplate: &waE2E.TemplateMessage_HydratedFourRowTemplate{
+		Title:               &waE2E.TemplateMessage_HydratedFourRowTemplate_ImageMessage{ImageMessage: promoImage()},
+		HydratedContentText: proto.String("10% off with code UAE55"),
+	}}}
+	res, err := w.Apply(context.Background(), decide(businessEvent("T1", msg), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Action != actionInsert || !res.NewChat || res.MediaPath == "" {
+		t.Fatalf("res = %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(root, res.MediaPath)); err != nil {
+		t.Errorf("banner not queued: %v", err)
+	}
+	var n int
+	if err := queryDB(t, w, `SELECT COUNT(*) FROM messages_fts WHERE rowid = ? AND messages_fts MATCH 'UAE55'`,
+		res.PK).Scan(&n); err != nil || n != 1 {
+		t.Errorf("fts = %d, %v", n, err)
+	}
+}

@@ -610,6 +610,13 @@ func describeContent(v *events.Message) (kind string, detail string) {
 		return "protocol", fmt.Sprintf(" subtype=%s", m.GetProtocolMessage().GetType())
 	case m.GetPollCreationMessageV3() != nil:
 		return "poll", ""
+	case m.GetTemplateMessage() != nil, m.GetInteractiveMessage() != nil, m.GetButtonsMessage() != nil:
+		text, header := businessContent(m)
+		kind = "business"
+		if header != nil {
+			kind = "business+media"
+		}
+		return kind, " text=" + clip(text)
 	default:
 		return "other", ""
 	}

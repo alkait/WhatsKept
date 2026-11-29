@@ -26,6 +26,7 @@ package live
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -207,6 +208,7 @@ func decide(evt *events.Message, secret *secretPayload) plan {
 		p.Action, p.SkipReason = actionSkip, "no message"
 		return p
 	}
+	msg = flattenBusiness(msg)
 
 	// Reactions come first: withdrawing one is flagged as a sender
 	// revoke, but its target is the message reacted to, which must not
@@ -326,6 +328,114 @@ func textOf(msg *waE2E.Message) (text, quotedID string) {
 		return e.GetText(), e.GetContextInfo().GetStanzaID()
 	}
 	return "", ""
+}
+
+// flattenBusiness rewrites a business message — a template, an
+// interactive message or a buttons message, which is how promotions and
+// other Business API sends arrive — into the plain shape the rest of
+// decide stores: its header attachment carrying the text as caption, or
+// plain text when there is no attachment. Any other message comes back
+// unchanged.
+func flattenBusiness(msg *waE2E.Message) *waE2E.Message {
+	text, header := businessContent(msg)
+	if header == nil && text == "" {
+		return msg
+	}
+	if header == nil {
+		return &waE2E.Message{Conversation: proto.String(text)}
+	}
+	// A copy, so the event's own message stays as it arrived.
+	header = proto.Clone(header).(*waE2E.Message)
+	switch {
+	case header.ImageMessage != nil:
+		header.ImageMessage.Caption = proto.String(text)
+	case header.VideoMessage != nil:
+		header.VideoMessage.Caption = proto.String(text)
+	case header.DocumentMessage != nil:
+		header.DocumentMessage.Caption = proto.String(text)
+	}
+	return header
+}
+
+// businessContent returns a business message's visible text — title,
+// body, footer and buttons, one per line — and its header attachment
+// (an image, video or document) wrapped as a message, or "" and nil for
+// any other message.
+func businessContent(msg *waE2E.Message) (string, *waE2E.Message) {
+	var lines []string
+	add := func(s ...string) {
+		for _, v := range s {
+			if v = strings.TrimSpace(v); v != "" {
+				lines = append(lines, v)
+			}
+		}
+	}
+	button := func(label, url string) {
+		if label != "" && url != "" {
+			label += " (" + url + ")"
+		}
+		add(label)
+	}
+	header := func(img *waE2E.ImageMessage, vid *waE2E.VideoMessage, doc *waE2E.DocumentMessage) *waE2E.Message {
+		switch {
+		case img != nil:
+			return &waE2E.Message{ImageMessage: img}
+		case vid != nil:
+			return &waE2E.Message{VideoMessage: vid}
+		case doc != nil:
+			return &waE2E.Message{DocumentMessage: doc}
+		}
+		return nil
+	}
+	interactive := func(im *waE2E.InteractiveMessage) *waE2E.Message {
+		h := im.GetHeader()
+		add(h.GetTitle(), h.GetSubtitle(), im.GetBody().GetText(), im.GetFooter().GetText())
+		for _, b := range im.GetNativeFlowMessage().GetButtons() {
+			var params struct {
+				DisplayText string `json:"display_text"`
+				URL         string `json:"url"`
+			}
+			_ = json.Unmarshal([]byte(b.GetButtonParamsJSON()), &params)
+			button(params.DisplayText, params.URL)
+		}
+		return header(h.GetImageMessage(), h.GetVideoMessage(), h.GetDocumentMessage())
+	}
+
+	var media *waE2E.Message
+	switch {
+	case msg.GetTemplateMessage() != nil:
+		tm := msg.GetTemplateMessage()
+		t := tm.GetHydratedTemplate()
+		if t == nil {
+			t = tm.GetHydratedFourRowTemplate()
+		}
+		if t == nil {
+			media = interactive(tm.GetInteractiveMessageTemplate())
+			break
+		}
+		add(t.GetHydratedTitleText(), t.GetHydratedContentText(), t.GetHydratedFooterText())
+		for _, b := range t.GetHydratedButtons() {
+			switch {
+			case b.GetUrlButton() != nil:
+				button(b.GetUrlButton().GetDisplayText(), b.GetUrlButton().GetURL())
+			case b.GetCallButton() != nil:
+				button(b.GetCallButton().GetDisplayText(), b.GetCallButton().GetPhoneNumber())
+			default:
+				button(b.GetQuickReplyButton().GetDisplayText(), "")
+			}
+		}
+		media = header(t.GetImageMessage(), t.GetVideoMessage(), t.GetDocumentMessage())
+	case msg.GetInteractiveMessage() != nil:
+		media = interactive(msg.GetInteractiveMessage())
+	case msg.GetButtonsMessage() != nil:
+		bm := msg.GetButtonsMessage()
+		add(bm.GetText(), bm.GetContentText(), bm.GetFooterText())
+		for _, b := range bm.GetButtons() {
+			button(b.GetButtonText().GetDisplayText(), "")
+		}
+		media = header(bm.GetImageMessage(), bm.GetVideoMessage(), bm.GetDocumentMessage())
+	}
+	return strings.Join(lines, "\n"), media
 }
 
 // isNoiseJID matches the surfaces that are messages on the wire but not
