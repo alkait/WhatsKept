@@ -307,7 +307,7 @@ func TestForwardRefusals(t *testing.T) {
 
 	// A forward carries nothing of the caller's own.
 	_, err := post[sendReply](context.Background(), root, "send", sendRequest{To: "+971500000002", Text: "look", Forward: "IN1"})
-	if err == nil || !strings.Contains(err.Error(), "no text or reply_to") {
+	if err == nil || !strings.Contains(err.Error(), "no text, reply_to or mentions") {
 		t.Errorf("forward with text: err = %v", err)
 	}
 

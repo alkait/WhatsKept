@@ -321,6 +321,75 @@ func TestSendReplyRejectsBadTarget(t *testing.T) {
 	}
 }
 
+// A mention names the person in ContextInfo.MentionedJID, beside the
+// quote when the message is also a reply; the text is stored as typed.
+func TestSendMentions(t *testing.T) {
+	w, root, wire := sendFixture(t)
+	if _, err := w.Apply(context.Background(), decide(dmEvent("IN1", "who's coming?"), nil)); err != nil {
+		t.Fatal(err)
+	}
+	const group = "120363000000000001@g.us"
+	sent, err := Send(context.Background(), root, group, "@971500000001 and @110000000001 are",
+		"", "+971 50 000 0001", "110000000001@lid", "971500000001@s.whatsapp.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci := wire.msgs[0].GetExtendedTextMessage().GetContextInfo()
+	if got := strings.Join(ci.GetMentionedJID(), ","); got != "971500000001@s.whatsapp.net,110000000001@lid" ||
+		ci.GetStanzaID() != "" {
+		t.Errorf("context = %v, want both people mentioned once and no quote", ci)
+	}
+	var text string
+	if err := queryDB(t, w, `SELECT ZTEXT FROM ZWAMESSAGE WHERE ZSTANZAID = ?`, sent.ID).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	if text != "@971500000001 and @110000000001 are" {
+		t.Errorf("stored text = %q", text)
+	}
+
+	if _, err := Send(context.Background(), root, "+971500000001", "@971500000001 me too", "IN1", "+971500000001"); err != nil {
+		t.Fatal(err)
+	}
+	ci = wire.msgs[1].GetExtendedTextMessage().GetContextInfo()
+	if ci.GetStanzaID() != "IN1" || strings.Join(ci.GetMentionedJID(), ",") != "971500000001@s.whatsapp.net" {
+		t.Errorf("reply context = %v, want the quote and the mention", ci)
+	}
+
+	// No mentions: a plain text, as before.
+	if _, err := Send(context.Background(), root, group, "@971500000001 plain", ""); err != nil {
+		t.Fatal(err)
+	}
+	if wire.msgs[2].GetConversation() != "@971500000001 plain" {
+		t.Errorf("unmentioned message = %v, want a plain conversation", wire.msgs[2])
+	}
+}
+
+func TestSendMentionsRejectsBadInput(t *testing.T) {
+	w, root, wire := sendFixture(t)
+	for _, c := range []struct{ text, mention, want string }{
+		{"hi @Sarah", "Sarah", "mention: invalid chat"},
+		{"hi @120363000000000001", "120363000000000001@g.us", "is a group"},
+		{"hi Sarah", "+971500000001", "must contain @971500000001"},
+	} {
+		_, err := Send(context.Background(), root, "120363000000000001@g.us", c.text, "", c.mention)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("mention %q in %q: err = %v, want %q", c.mention, c.text, err, c.want)
+		}
+	}
+	_, err := post[sendReply](context.Background(), root, "send",
+		sendRequest{To: "+971500000001", Forward: "IN1", Mentions: []string{"+971500000001"}})
+	if err == nil || !strings.Contains(err.Error(), "no text, reply_to or mentions") {
+		t.Errorf("forward with mentions: err = %v", err)
+	}
+	var rows int
+	if err := queryDB(t, w, `SELECT COUNT(*) FROM ZWAMESSAGE`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.sent) != 0 || rows != 0 {
+		t.Errorf("wire=%q rows=%d, want nothing sent or stored", wire.sent, rows)
+	}
+}
+
 func TestSendRejectsBadInput(t *testing.T) {
 	w, root, wire := sendFixture(t)
 	for _, c := range []struct{ to, text, want string }{

@@ -456,7 +456,10 @@ func TestCLIListEmpty(t *testing.T) {
 func TestCLISendUsage(t *testing.T) {
 	for _, args := range [][]string{{"send"}, {"send", "+971500000001"}, {"send", "+971500000001", "hi", "extra"},
 		{"send", "+971500000001", "hi", "--reply-to"}, {"send", "+971500000001", "hi", "--reply", "X"},
-		{"send", "+971500000001", "--forward"}, {"send", "+971500000001", "--forward", "X", "extra"}} {
+		{"send", "+971500000001", "--forward"}, {"send", "+971500000001", "--forward", "X", "extra"},
+		{"send", "+971500000001", "hi", "--mention"}, {"send", "+971500000001", "hi", "--mention", ""},
+		{"send", "+971500000001", "hi", "--reply-to", "X", "--reply-to", "Y"},
+		{"send", "+971500000001", "--forward", "X", "--mention", "+971500000002"}} {
 		code, _, stderr := run(t, t.TempDir(), args...)
 		if code != 2 {
 			t.Errorf("%v: exit %d, want 2", args, code)
@@ -584,6 +587,28 @@ func TestCLISendReply(t *testing.T) {
 	// A target that isn't there sends nothing.
 	code, stdout, stderr = run(t, dir, "send", "+971500000001", "hi", "--reply-to", "NOPE")
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "cannot reply: no message with stanza ID") {
+		t.Errorf("exit %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
+func TestCLISendMention(t *testing.T) {
+	dir := sendWorkspace(t)
+	run(t, dir, "send", "+971500000001", "see you at 8")
+	// --mention and --reply-to combine, in any order.
+	code, stdout, stderr := run(t, dir, "send", "+971500000001", "@971500000001 9 then",
+		"--mention", "+971500000001", "--reply-to", "FAKE1")
+	if code != 0 || !strings.HasPrefix(stdout, "sent id=FAKE2 ") || stderr != "" {
+		t.Fatalf("exit %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, dir, "send", "120363000000000001@g.us", "@971500000001 @971500000002 ready?",
+		"--mention", "+971500000001", "--mention", "971500000002@s.whatsapp.net")
+	if code != 0 || !strings.HasPrefix(stdout, "sent id=FAKE3 chat=120363000000000001@g.us ") || stderr != "" {
+		t.Fatalf("exit %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	// A mention the text doesn't carry sends nothing.
+	code, stdout, stderr = run(t, dir, "send", "120363000000000001@g.us", "ready?", "--mention", "+971500000001")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "the text must contain @971500000001") {
 		t.Errorf("exit %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 }

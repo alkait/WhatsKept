@@ -178,7 +178,9 @@ func newMCPServer(dbPath string) *mcp.Server {
 		Description: "Send a WhatsApp text message from the user's own account, or forward one. " +
 			"`to` is a phone number in international format or a chat JID (v_chats.jid — the only " +
 			"way to address a group). Optional `reply_to` is the v_messages.stanza_id of a message " +
-			"in that chat to quote. To forward instead, give `forward` (a v_messages.stanza_id from " +
+			"in that chat to quote. Optional `mentions` @-mentions people (phone numbers or " +
+			"v_messages.sender_jid values); the text must contain @<number> for each — the part of the " +
+			"JID before the @ — where their name should appear. To forward instead, give `forward` (a v_messages.stanza_id from " +
 			"any chat: text, link, image, video, GIF, sticker, voice note or document) and no `text`. Irreversible and " +
 			"seen by real people: send only what the user explicitly asked for, to the chat they " +
 			"named. Needs `whatskept live` running.",
@@ -398,6 +400,8 @@ type sendIn struct {
 	Text string `json:"text,omitempty" jsonschema:"the message text; omit when forwarding"`
 	// ReplyTo quotes an earlier message, the way a reply does in the app.
 	ReplyTo string `json:"reply_to,omitempty" jsonschema:"optional: v_messages.stanza_id of a message in the same chat to reply to (quote)"`
+	// Mentions @-mention people; each must appear in Text as @<number>.
+	Mentions []string `json:"mentions,omitempty" jsonschema:"optional: people to @-mention — phone numbers or v_messages.sender_jid values; the text must contain @<number> (the JID's part before the @) for each"`
 	// Forward sends an existing message on, marked forwarded.
 	Forward string `json:"forward,omitempty" jsonschema:"optional: v_messages.stanza_id of a message (any chat) to forward to 'to' — instead of text"`
 }
@@ -407,11 +411,11 @@ type sendIn struct {
 func (s *server) send(ctx context.Context, _ *mcp.CallToolRequest, in sendIn) (*mcp.CallToolResult, live.Sent, error) {
 	root := filepath.Dir(s.dbPath)
 	if in.Forward == "" {
-		sent, err := live.Send(ctx, root, in.To, in.Text, in.ReplyTo)
+		sent, err := live.Send(ctx, root, in.To, in.Text, in.ReplyTo, in.Mentions...)
 		return nil, sent, err
 	}
-	if in.Text != "" || in.ReplyTo != "" {
-		return nil, live.Sent{}, errors.New("a forward sends the original as it is — leave text and reply_to empty")
+	if in.Text != "" || in.ReplyTo != "" || len(in.Mentions) > 0 {
+		return nil, live.Sent{}, errors.New("a forward sends the original as it is — leave text, reply_to and mentions empty")
 	}
 	sent, err := live.Forward(ctx, root, in.To, in.Forward)
 	return nil, sent, err

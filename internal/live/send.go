@@ -61,6 +61,9 @@ type sendRequest struct {
 	Text    string `json:"text"`
 	ReplyTo string `json:"reply_to,omitempty"` // stanza ID of the message to quote
 	Forward string `json:"forward,omitempty"`  // stanza ID of the message to forward
+	// Mentions are the people the text @-mentions (phone numbers or
+	// user JIDs); each must appear in the text as @<number>.
+	Mentions []string `json:"mentions,omitempty"`
 }
 
 type sendReply struct {
@@ -138,6 +141,32 @@ func ParseChat(s string) (types.JID, error) {
 	return types.NewJID(digits, types.DefaultUserServer), nil
 }
 
+// mentionJIDs turns the people a text mentions into the JIDs WhatsApp
+// carries in ContextInfo.MentionedJID. Each must be a person, not a
+// group, and appear in the text as @<number> — the token the app
+// replaces with their name.
+func mentionJIDs(text string, mentions []string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range mentions {
+		jid, err := ParseChat(m)
+		if err != nil {
+			return nil, fmt.Errorf("mention: %w", err)
+		}
+		if jid.Server == types.GroupServer {
+			return nil, fmt.Errorf("mention %q is a group — mention a person", m)
+		}
+		if !strings.Contains(text, "@"+jid.User) {
+			return nil, fmt.Errorf("mention %s: the text must contain @%s where the name should appear", m, jid.User)
+		}
+		if !seen[jid.String()] {
+			seen[jid.String()] = true
+			out = append(out, jid.String())
+		}
+	}
+	return out, nil
+}
+
 // sentEvent is the message event WhatsApp would have delivered had the
 // send come from another of the user's devices.
 func sentEvent(to types.JID, id types.MessageID, ts time.Time, msg *waE2E.Message) *events.Message {
@@ -182,8 +211,13 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 			reply(http.StatusBadRequest, sendReply{Error: err.Error()})
 			return
 		}
-		if req.Forward != "" && (req.Text != "" || req.ReplyTo != "") {
-			reply(http.StatusBadRequest, sendReply{Error: "a forward sends the original as it is — no text or reply_to with it"})
+		if req.Forward != "" && (req.Text != "" || req.ReplyTo != "" || len(req.Mentions) > 0) {
+			reply(http.StatusBadRequest, sendReply{Error: "a forward sends the original as it is — no text, reply_to or mentions with it"})
+			return
+		}
+		mentioned, err := mentionJIDs(req.Text, req.Mentions)
+		if err != nil {
+			reply(http.StatusBadRequest, sendReply{Error: err.Error()})
 			return
 		}
 		if req.Forward == "" && strings.TrimSpace(req.Text) == "" {
@@ -194,8 +228,10 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 		ctx, cancel := context.WithTimeout(r.Context(), sendTimeout)
 		defer cancel()
 		// A reply is the same text carrying a quote of its target — the
-		// shape textOf reads back, so recording links ZPARENTMESSAGE.
+		// shape textOf reads back, so recording links ZPARENTMESSAGE. A
+		// mention rides in the same context.
 		msg := &waE2E.Message{Conversation: proto.String(req.Text)}
+		var info *waE2E.ContextInfo
 		var forwardOf int64
 		if req.Forward != "" {
 			src, err := source(ctx, req.Forward)
@@ -219,8 +255,17 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 				reply(http.StatusBadRequest, sendReply{Error: "cannot reply: " + err.Error()})
 				return
 			}
+			info = quoted
+		}
+		if len(mentioned) > 0 {
+			if info == nil {
+				info = &waE2E.ContextInfo{}
+			}
+			info.MentionedJID = mentioned
+		}
+		if info != nil {
 			msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-				Text: proto.String(req.Text), ContextInfo: quoted}}
+				Text: proto.String(req.Text), ContextInfo: info}}
 		}
 		id, ts, err := deliver(ctx, to, msg)
 		if err != nil {
@@ -404,9 +449,11 @@ func (w *Writer) chatOps(archive, read func(context.Context, archiveTarget, bool
 
 // Send asks the live process running in the workspace at root to send
 // text to a chat (see ParseChat for the accepted forms). A non-empty
-// replyTo is the stanza ID of a message in that chat to quote.
-func Send(ctx context.Context, root, to, text, replyTo string) (Sent, error) {
-	r, err := post[sendReply](ctx, root, "send", sendRequest{To: to, Text: text, ReplyTo: replyTo})
+// replyTo is the stanza ID of a message in that chat to quote. Each of
+// mentions (phone number or user JID) is @-mentioned, and must appear
+// in text as @<number>.
+func Send(ctx context.Context, root, to, text, replyTo string, mentions ...string) (Sent, error) {
+	r, err := post[sendReply](ctx, root, "send", sendRequest{To: to, Text: text, ReplyTo: replyTo, Mentions: mentions})
 	return r.Sent, err
 }
 

@@ -22,6 +22,8 @@ Usage:
   whatskept live                     capture new messages as they arrive (links via QR on first run)
   whatskept send <chat> <text>       send a text through the running live (chat: phone number or JID)
                                      [--reply-to <stanza-id>] quotes a message in that chat
+                                     [--mention <phone|jid>]… @-mentions a person; the text
+                                     must contain @<number> where their name should appear
   whatskept send <chat> --forward <stanza-id>
                                      forward a message (text, image, voice note, document) to a chat
   whatskept archive <chat>           archive a chat through the running live
@@ -91,19 +93,12 @@ func main() {
 			os.Exit(1)
 		}
 	case "send":
-		var text, replyTo, forward string
-		switch {
-		case len(os.Args) == 5 && os.Args[3] == "--forward" && os.Args[4] != "":
-			forward = os.Args[4]
-		case len(os.Args) == 6 && os.Args[4] == "--reply-to" && os.Args[5] != "":
-			text, replyTo = os.Args[3], os.Args[5]
-		case len(os.Args) == 4 && os.Args[3] != "--forward":
-			text = os.Args[3]
-		default:
-			fmt.Fprint(os.Stderr, "send requires a chat (phone number or JID) and the message text, then optionally --reply-to <stanza-id>; or a chat and --forward <stanza-id>\n\n"+usage)
+		chat, text, replyTo, forward, mentions, ok := sendArgs(os.Args[2:])
+		if !ok {
+			fmt.Fprint(os.Stderr, "send requires a chat (phone number or JID) and the message text, then optionally --reply-to <stanza-id> and any number of --mention <phone|jid>; or a chat and --forward <stanza-id>\n\n"+usage)
 			os.Exit(2)
 		}
-		if err := runSend(os.Args[2], text, replyTo, forward); err != nil {
+		if err := runSend(chat, text, replyTo, forward, mentions); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			os.Exit(1)
 		}

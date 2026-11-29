@@ -592,6 +592,36 @@ func TestForwardSent(t *testing.T) {
 	}
 }
 
+// TestMentionSent sends a text @-mentioning the tester with `whatskept
+// send --mention`, through the running live, and checks the tester
+// receives the mention — the part that makes WhatsApp show a name and
+// notify, which the database does not record.
+func TestMentionSent(t *testing.T) {
+	cfg := loadConfig(t)
+	stanza, _ := sendText(t, cfg, "mention-me")
+	db := openWorkspaceDB(t, cfg)
+	pk := waitForRow(t, db, stanza)
+
+	var testerChat string
+	if err := db.QueryRow(`SELECT cs.ZCONTACTJID FROM ZWAMESSAGE m
+		JOIN ZWACHATSESSION cs ON cs.Z_PK = m.ZCHATSESSION WHERE m.Z_PK = ?`, pk).Scan(&testerChat); err != nil {
+		t.Fatal(err)
+	}
+	user, _, _ := strings.Cut(testerChat, "@")
+	text := fmt.Sprintf("whatskept e2e mention @%s %d", user, time.Now().UnixNano())
+	out := whatskept(t, cfg, buildWhatskept(t), "send", testerChat, text, "--mention", testerChat)
+	m := sentID.FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("no stanza ID in send output: %s", out)
+	}
+	waitForRow(t, db, m[1])
+
+	got := tester(t, "await", m[1])
+	if !strings.Contains(got, "mentions="+testerChat) {
+		t.Errorf("tester received %q, want a mention of %s", strings.TrimSpace(got), testerChat)
+	}
+}
+
 // buildWhatskept builds the CLI from this checkout and returns its path.
 func buildWhatskept(t *testing.T) string {
 	t.Helper()

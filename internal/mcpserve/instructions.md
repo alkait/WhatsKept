@@ -45,6 +45,11 @@ taken back.
 - To reply to a specific message, pass its `v_messages.stanza_id` as
   `reply_to` (not the rowid). It must be a message in the `to` chat and
   not deleted; the reply shows up with `reply_to_id` set.
+- To @-mention people, list them in `mentions` — a phone number or
+  the person's `v_messages.sender_jid` — and put `@<number>` (the
+  JID's part before the `@`) in `text` where each name should appear;
+  WhatsApp shows the name there and notifies them. A mention the text
+  doesn't carry is refused.
 - To forward, pass the original's `v_messages.stanza_id` as `forward`
   and no `text`. It may come from any chat; text, links, images,
   videos, GIFs, stickers, voice notes and documents can be forwarded.

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -43,6 +44,7 @@ Usage:
   whatsapp-tester send-image <jid> <file> [caption]   send an image
   whatsapp-tester send-voice <jid> <file>       send a voice note (ogg opus)
   whatsapp-tester send-pdf <jid> <file>         send a PDF document
+  whatsapp-tester await <id>                    wait (60s) for a message to arrive, print its mentions
 
 <target> is the stanza ID a previous send printed.
 
@@ -117,6 +119,12 @@ func main() {
 			os.Exit(2)
 		}
 		err = runSendPDF(ctx, args[1], args[2])
+	case "await":
+		if len(args) != 2 {
+			fmt.Fprint(os.Stderr, "await requires <id>\n\n"+usage)
+			os.Exit(2)
+		}
+		err = runAwait(ctx, args[1])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n%s", args[0], usage)
 		os.Exit(2)
@@ -227,6 +235,40 @@ func connect(ctx context.Context) (*whatsmeow.Client, error) {
 		return nil, errors.New("connection not established within 20s")
 	}
 	return client, nil
+}
+
+// runAwait waits for the message with the given stanza ID to reach
+// the tester — a message sent while the tester was offline arrives on
+// connect — and prints the people it @-mentions.
+func runAwait(ctx context.Context, id string) error {
+	client, err := newClient(ctx)
+	if err != nil {
+		return err
+	}
+	if client.Store.ID == nil {
+		return errors.New("not paired — run `whatsapp-tester pair` first")
+	}
+	got := make(chan *events.Message, 1)
+	client.AddEventHandler(func(evt any) {
+		if v, ok := evt.(*events.Message); ok && string(v.Info.ID) == id {
+			select {
+			case got <- v:
+			default:
+			}
+		}
+	})
+	if err := client.Connect(); err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	defer client.Disconnect()
+	select {
+	case v := <-got:
+		mentions := v.Message.GetExtendedTextMessage().GetContextInfo().GetMentionedJID()
+		fmt.Printf("got id=%s mentions=%s\n", v.Info.ID, strings.Join(mentions, ","))
+		return nil
+	case <-time.After(60 * time.Second):
+		return fmt.Errorf("message %s never arrived within 60s", id)
+	}
 }
 
 func runSendText(ctx context.Context, jid, text string) error {

@@ -423,6 +423,17 @@ func TestSend(t *testing.T) {
 		t.Errorf("bad reply target: want an error, got %q", errText(res))
 	}
 
+	// A mention passes through to live, which checks the text carries it.
+	if res := call(t, sess, "send", map[string]any{"to": "+971501111111", "text": "@971501111111 noon?",
+		"mentions": []string{"971501111111@s.whatsapp.net"}}, &sent); res.IsError {
+		t.Fatalf("mention: %s", errText(res))
+	}
+	res = call(t, sess, "send", map[string]any{"to": "+971501111111", "text": "noon?",
+		"mentions": []string{"+971501111111"}}, nil)
+	if !res.IsError || !strings.Contains(errText(res), "must contain @971501111111") {
+		t.Errorf("mention missing from text: want an error, got %q", errText(res))
+	}
+
 	res = call(t, sess, "send", map[string]any{"to": "Sarah", "text": "hi"}, nil)
 	if !res.IsError || !strings.Contains(errText(res), "invalid chat") {
 		t.Errorf("bad chat: want an error, got %q", errText(res))
@@ -438,7 +449,7 @@ func TestSend(t *testing.T) {
 		t.Errorf("forward rows = %v", out.Rows)
 	}
 	res = call(t, sess, "send", map[string]any{"to": "+971502222222", "forward": "s1", "text": "look"}, nil)
-	if !res.IsError || !strings.Contains(errText(res), "leave text and reply_to empty") {
+	if !res.IsError || !strings.Contains(errText(res), "leave text, reply_to and mentions empty") {
 		t.Errorf("forward with text: want an error, got %q", errText(res))
 	}
 	res = call(t, sess, "send", map[string]any{"to": "+971502222222", "forward": "s3"}, nil)

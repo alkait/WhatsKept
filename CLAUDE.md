@@ -21,9 +21,10 @@ SQLite database, etc.) sits at the workspace root. Secrets come from
   refused thereafter.
 - `whatskept live` — capture new messages as they arrive, enriched through
   the same pipeline.
-- `whatskept send <chat> <text> [--reply-to <stanza-id>]` — send a text
+- `whatskept send <chat> <text> [--reply-to <stanza-id>] [--mention <phone|jid>]…` — send a text
   through the running `live`, which owns the connection and records the
-  message; `--reply-to` quotes an earlier message in that chat.
+  message; `--reply-to` quotes an earlier message in that chat;
+  each `--mention` @-mentions a person, whose `@<number>` the text must carry.
   `whatskept send <chat> --forward <stanza-id>` forwards a message from
   any chat instead — attachments by their stored download details, the
   phone re-uploading any the CDN has dropped. The hand-off is a
