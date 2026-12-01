@@ -212,7 +212,7 @@ func TestMarkReadRecordFailureWarns(t *testing.T) {
 	wire := &fakeWire{}
 	ops := w.chatOps(wire.archive, wire.read, wire.listOps(w))
 	ops.recordRead = func(context.Context, archiveTarget, bool) error { return errors.New("database is locked") }
-	stop, err := startSend(root, wire.deliver, nil, nil, nil, func(*events.Message, int64) error { return nil }, ops)
+	stop, err := startSend(root, wire.deliver, nil, nil, nil, func(*events.Message, int64) error { return nil }, mentionPeople{}, ops)
 	if err != nil {
 		t.Fatal(err)
 	}

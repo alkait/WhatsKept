@@ -439,6 +439,19 @@ func Run(ctx context.Context, root string) error {
 			logMessage(v, outcome)
 			return err
 		},
+		mentionPeople{
+			members: func(ctx context.Context, group types.JID) ([]types.GroupParticipant, error) {
+				info, err := client.GetGroupInfo(ctx, group)
+				if err != nil {
+					return nil, err
+				}
+				return info.Participants, nil
+			},
+			isLID: func(ctx context.Context, lid types.JID) bool {
+				_, ok := w.resolvePN(ctx, lid)
+				return ok
+			},
+		},
 		ops)
 	if err != nil {
 		return err
@@ -569,6 +582,11 @@ func logMessage(v *events.Message, outcome string) {
 		sender = fmt.Sprintf("%s (alt %s)", sender, info.SenderAlt)
 	}
 	kind, detail := describeContent(v)
+	// Who a text @-mentions: the database does not keep it, so the log
+	// is where a mention that did not resolve can be traced.
+	if m := v.Message.GetExtendedTextMessage().GetContextInfo().GetMentionedJID(); len(m) > 0 {
+		detail += " mentions=" + strings.Join(m, ",")
+	}
 	logf("msg id=%s %s %s chat=%s sender=%s push=%q ts=%s type=%s%s%s",
 		info.ID, direction, scope, info.Chat, sender, info.PushName,
 		info.Timestamp.UTC().Format(time.RFC3339), kind, detail, outcome)

@@ -22,8 +22,9 @@ Usage:
   whatskept live                     capture new messages as they arrive (links via QR on first run)
   whatskept send <chat> <text>       send a text through the running live (chat: phone number or JID)
                                      [--reply-to <stanza-id>] quotes a message in that chat
-                                     [--mention <phone|jid>]… @-mentions a person; the text
-                                     must contain @<number> where their name should appear
+                                     [--mention <phone|jid>]… @-mentions a person (in a group,
+                                     a member); the text must contain @<number> where their
+                                     name should appear
   whatskept send <chat> --forward <stanza-id>
                                      forward a message (text, image, voice note, document) to a chat
   whatskept archive <chat>           archive a chat through the running live

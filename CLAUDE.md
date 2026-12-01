@@ -24,7 +24,9 @@ SQLite database, etc.) sits at the workspace root. Secrets come from
 - `whatskept send <chat> <text> [--reply-to <stanza-id>] [--mention <phone|jid>]…` — send a text
   through the running `live`, which owns the connection and records the
   message; `--reply-to` quotes an earlier message in that chat;
-  each `--mention` @-mentions a person, whose `@<number>` the text must carry.
+  each `--mention` @-mentions a person, whose `@<number>` the text must carry;
+  in a group the person must be a member and is mentioned the way the
+  group addresses them (by LID in a LID group).
   `whatskept send <chat> --forward <stanza-id>` forwards a message from
   any chat instead — attachments by their stored download details, the
   phone re-uploading any the CDN has dropped. The hand-off is a

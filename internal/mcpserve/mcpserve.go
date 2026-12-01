@@ -178,8 +178,8 @@ func newMCPServer(dbPath string) *mcp.Server {
 		Description: "Send a WhatsApp text message from the user's own account, or forward one. " +
 			"`to` is a phone number in international format or a chat JID (v_chats.jid — the only " +
 			"way to address a group). Optional `reply_to` is the v_messages.stanza_id of a message " +
-			"in that chat to quote. Optional `mentions` @-mentions people (phone numbers or " +
-			"v_messages.sender_jid values); the text must contain @<number> for each — the part of the " +
+			"in that chat to quote. Optional `mentions` @-mentions people (v_messages.sender_jid values " +
+			"exactly as stored, or phone numbers; in a group, members only); the text must contain @<number> for each — the part of the " +
 			"JID before the @ — where their name should appear. To forward instead, give `forward` (a v_messages.stanza_id from " +
 			"any chat: text, link, image, video, GIF, sticker, voice note or document) and no `text`. Irreversible and " +
 			"seen by real people: send only what the user explicitly asked for, to the chat they " +
@@ -401,7 +401,7 @@ type sendIn struct {
 	// ReplyTo quotes an earlier message, the way a reply does in the app.
 	ReplyTo string `json:"reply_to,omitempty" jsonschema:"optional: v_messages.stanza_id of a message in the same chat to reply to (quote)"`
 	// Mentions @-mention people; each must appear in Text as @<number>.
-	Mentions []string `json:"mentions,omitempty" jsonschema:"optional: people to @-mention — phone numbers or v_messages.sender_jid values; the text must contain @<number> (the JID's part before the @) for each"`
+	Mentions []string `json:"mentions,omitempty" jsonschema:"optional: people to @-mention — v_messages.sender_jid values exactly as stored (often …@lid), or phone numbers; in a group, members only; the text must contain @<number> (the JID's part before the @) for each"`
 	// Forward sends an existing message on, marked forwarded.
 	Forward string `json:"forward,omitempty" jsonschema:"optional: v_messages.stanza_id of a message (any chat) to forward to 'to' — instead of text"`
 }

@@ -611,6 +611,12 @@ func TestCLISendMention(t *testing.T) {
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "the text must contain @971500000001") {
 		t.Errorf("exit %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
+	// Nor does one of someone outside the group.
+	code, stdout, stderr = run(t, dir, "send", "120363000000000001@g.us", "@240488170954770 ready?",
+		"--mention", "240488170954770")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "mention 240488170954770 is not a member of this group") {
+		t.Errorf("exit %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
 }
 
 func TestCLISendForward(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"go.mau.fi/whatsmeow/appstate"
+	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 
 	"whatskept/internal/workspace"
 )
@@ -44,6 +46,8 @@ type fakeWire struct {
 	// list stand-in: the patches it was asked to write, or listErr.
 	listErr error
 	lists   []appstate.PatchInfo
+
+	memberReads int // group member lookups
 }
 
 // listOps is the endpoint's list operations over w, with this wire
@@ -90,6 +94,29 @@ func (f *fakeWire) fetch(_ context.Context, src forwardSource) (string, []byte, 
 	return "/v/fresh-path", []byte("0123456789abcdef0123456789abcdef"), nil
 }
 
+// testGroup is the group fakeWire knows the members of: Sarah by phone
+// number and LID-addressed Naser, as in a LID group.
+const testGroup = "120363000000000001@g.us"
+
+func (f *fakeWire) members(_ context.Context, group types.JID) ([]types.GroupParticipant, error) {
+	f.memberReads++
+	if group.String() != testGroup {
+		return nil, errors.New("not a group the fake knows")
+	}
+	return []types.GroupParticipant{
+		{JID: types.NewJID("971500000001", types.DefaultUserServer),
+			PhoneNumber: types.NewJID("971500000001", types.DefaultUserServer)},
+		{JID: types.NewJID("110000000001", types.HiddenUserServer),
+			PhoneNumber: types.NewJID("971500000009", types.DefaultUserServer),
+			LID:         types.NewJID("110000000001", types.HiddenUserServer)},
+	}, nil
+}
+
+// isLID knows one LID beyond the group: 110000000002's.
+func (f *fakeWire) isLID(_ context.Context, lid types.JID) bool {
+	return lid.String() == "110000000002@lid"
+}
+
 func (f *fakeWire) deliver(_ context.Context, to types.JID, msg *waE2E.Message) (types.MessageID, time.Time, error) {
 	if f.err != nil {
 		return "", time.Time{}, f.err
@@ -115,6 +142,7 @@ func sendFixture(t *testing.T) (*Writer, string, *fakeWire) {
 			_, err := w.Apply(context.Background(), forwardPlan(decide(v, nil), forwardOf))
 			return err
 		},
+		mentionPeople{members: wire.members, isLID: wire.isLID},
 		w.chatOps(wire.archive, wire.read, wire.listOps(w)))
 	if err != nil {
 		t.Fatal(err)
@@ -364,19 +392,86 @@ func TestSendMentions(t *testing.T) {
 	}
 }
 
+// In a group each person is mentioned the way the group addresses
+// them — a LID member by LID, however the caller named them — and a
+// token in another of their forms is rewritten to the one sent.
+func TestSendMentionsResolveGroupMembers(t *testing.T) {
+	w, root, wire := sendFixture(t)
+	for i, c := range []struct{ text, mention, wantText, wantJID string }{
+		// Bare LID digits, as the group's own @-tokens carry them: a
+		// member's LID, not a phone number (the bug this guards).
+		{"thanks @110000000001!", "110000000001", "thanks @110000000001!", "110000000001@lid"},
+		{"thanks @110000000001!", "+110000000001", "thanks @110000000001!", "110000000001@lid"},
+		// Their phone number: the token is rewritten to the LID.
+		{"thanks @971500000009!", "+971 50 000 0009", "thanks @110000000001!", "110000000001@lid"},
+		{"thanks @971500000009!", "971500000009@s.whatsapp.net", "thanks @110000000001!", "110000000001@lid"},
+		{"thanks @110000000001!", "110000000001@lid", "thanks @110000000001!", "110000000001@lid"},
+		// A phone-addressed member stays a phone JID.
+		{"hi @971500000001", "+971500000001", "hi @971500000001", "971500000001@s.whatsapp.net"},
+	} {
+		sent, err := Send(context.Background(), root, testGroup, c.text, "", c.mention)
+		if err != nil {
+			t.Fatalf("mention %q: %v", c.mention, err)
+		}
+		m := wire.msgs[i].GetExtendedTextMessage()
+		if got := strings.Join(m.GetContextInfo().GetMentionedJID(), ","); got != c.wantJID || m.GetText() != c.wantText {
+			t.Errorf("mention %q in %q: sent %q mentioning %s, want %q mentioning %s",
+				c.mention, c.text, m.GetText(), got, c.wantText, c.wantJID)
+		}
+		var stored string
+		if err := queryDB(t, w, `SELECT ZTEXT FROM ZWAMESSAGE WHERE ZSTANZAID = ?`, sent.ID).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored != c.wantText {
+			t.Errorf("stored %q, want %q", stored, c.wantText)
+		}
+	}
+	if wire.memberReads != 6 {
+		t.Errorf("member lookups = %d, want one per send", wire.memberReads)
+	}
+}
+
+// Outside a group bare digits are a LID only when whatsmeow knows it.
+func TestSendMentionsBareLIDInDM(t *testing.T) {
+	_, root, wire := sendFixture(t)
+	if _, err := Send(context.Background(), root, "+971500000001", "cc @110000000002", "", "110000000002"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Send(context.Background(), root, "+971500000001", "cc @971500000002", "", "971500000002"); err != nil {
+		t.Fatal(err)
+	}
+	got := []string{}
+	for _, m := range wire.msgs {
+		got = append(got, strings.Join(m.GetExtendedTextMessage().GetContextInfo().GetMentionedJID(), ","))
+	}
+	if strings.Join(got, " ") != "110000000002@lid 971500000002@s.whatsapp.net" || wire.memberReads != 0 {
+		t.Errorf("mentions = %v, member lookups = %d; want the known LID, then a phone, no lookups", got, wire.memberReads)
+	}
+}
+
 func TestSendMentionsRejectsBadInput(t *testing.T) {
 	w, root, wire := sendFixture(t)
 	for _, c := range []struct{ text, mention, want string }{
 		{"hi @Sarah", "Sarah", "mention: invalid chat"},
 		{"hi @120363000000000001", "120363000000000001@g.us", "is a group"},
 		{"hi Sarah", "+971500000001", "must contain @971500000001"},
+		{"hi Naser", "110000000001", "must contain @110000000001"},
+		// Not a member, whichever way it is read: never a phone number
+		// nobody has.
+		{"thanks @240488170954770", "240488170954770", "not a member of this group"},
+		{"thanks @110000000002", "110000000002@lid", "not a member of this group"},
 	} {
-		_, err := Send(context.Background(), root, "120363000000000001@g.us", c.text, "", c.mention)
+		_, err := Send(context.Background(), root, testGroup, c.text, "", c.mention)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("mention %q in %q: err = %v, want %q", c.mention, c.text, err, c.want)
 		}
 	}
-	_, err := post[sendReply](context.Background(), root, "send",
+	// A group whose members cannot be read sends nothing.
+	_, err := Send(context.Background(), root, "120363000000000099@g.us", "hi @971500000001", "", "+971500000001")
+	if err == nil || !strings.Contains(err.Error(), "cannot read the group's members") {
+		t.Errorf("unreadable group: err = %v", err)
+	}
+	_, err = post[sendReply](context.Background(), root, "send",
 		sendRequest{To: "+971500000001", Forward: "IN1", Mentions: []string{"+971500000001"}})
 	if err == nil || !strings.Contains(err.Error(), "no text, reply_to or mentions") {
 		t.Errorf("forward with mentions: err = %v", err)
@@ -434,7 +529,7 @@ func TestSendRecordFailureWarns(t *testing.T) {
 	wire := &fakeWire{}
 	stop, err := startSend(root, wire.deliver, nil, nil, nil, func(*events.Message, int64) error {
 		return errors.New("database is locked")
-	}, chatOps{})
+	}, mentionPeople{}, chatOps{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,7 +580,7 @@ func TestSendEndpointLifecycle(t *testing.T) {
 	}
 
 	wire := &fakeWire{}
-	stop, err := startSend(root, wire.deliver, nil, nil, nil, func(*events.Message, int64) error { return nil }, chatOps{})
+	stop, err := startSend(root, wire.deliver, nil, nil, nil, func(*events.Message, int64) error { return nil }, mentionPeople{}, chatOps{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,5 +608,26 @@ func TestSendEndpointLifecycle(t *testing.T) {
 	}
 	if _, err := Send(context.Background(), root, "+971500000001", "hi", ""); !errors.Is(err, ErrNotRunning) {
 		t.Errorf("stale live.json: err = %v, want ErrNotRunning", err)
+	}
+}
+
+// The log line names who a text mentions — the database does not keep
+// it, so the log is where a mention can be traced.
+func TestLogMessageShowsMentions(t *testing.T) {
+	r, wr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = wr
+	v := sentEvent(types.NewJID("120363000000000001", types.GroupServer), "OUT1", time.Now(),
+		&waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("hi @110000000001"),
+			ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"110000000001@lid"}}}})
+	logMessage(v, " write=insert")
+	os.Stdout = stdout
+	wr.Close()
+	out, _ := io.ReadAll(r)
+	if !strings.Contains(string(out), `text="hi @110000000001" mentions=110000000001@lid write=insert`) {
+		t.Errorf("log line = %q, want the mention named", out)
 	}
 }

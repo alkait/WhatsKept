@@ -141,30 +141,100 @@ func ParseChat(s string) (types.JID, error) {
 	return types.NewJID(digits, types.DefaultUserServer), nil
 }
 
-// mentionJIDs turns the people a text mentions into the JIDs WhatsApp
-// carries in ContextInfo.MentionedJID. Each must be a person, not a
-// group, and appear in the text as @<number> — the token the app
-// replaces with their name.
-func mentionJIDs(text string, mentions []string) ([]string, error) {
+// mentionPeople is what a send resolves its mentions against: a
+// group's members, and whether a bare number is a LID whatsmeow knows.
+// Injected so the endpoint is testable without a WhatsApp connection.
+type mentionPeople struct {
+	members func(ctx context.Context, group types.JID) ([]types.GroupParticipant, error)
+	isLID   func(ctx context.Context, lid types.JID) bool
+}
+
+// resolveMentions turns the people a text mentions into the JIDs
+// WhatsApp carries in ContextInfo.MentionedJID, and returns the text
+// with each person's @<number> token in the form sent.
+//
+// A person may be named by phone number, by the digits of their LID
+// (the @<number> a LID-addressed group shows in text) or by full JID.
+// In a group each must be a member, and is mentioned the way the group
+// addresses them — by LID in a LID group — so the app finds the name;
+// a bare number that is neither a member's phone nor LID is refused
+// rather than sent as a phone number nobody has. Elsewhere bare digits
+// are a LID when whatsmeow knows that LID, else a phone number.
+//
+// The text must carry @<number> for each, in any of the person's forms
+// known here; another form is rewritten to the one sent, as the app
+// replaces exactly that token with the name.
+func resolveMentions(ctx context.Context, people mentionPeople, to types.JID, text string, mentions []string) (string, []string, error) {
+	var members []types.GroupParticipant
 	var out []string
 	seen := map[string]bool{}
 	for _, m := range mentions {
-		jid, err := ParseChat(m)
+		given, err := ParseChat(m)
 		if err != nil {
-			return nil, fmt.Errorf("mention: %w", err)
+			return "", nil, fmt.Errorf("mention: %w", err)
 		}
-		if jid.Server == types.GroupServer {
-			return nil, fmt.Errorf("mention %q is a group — mention a person", m)
+		if given.Server == types.GroupServer {
+			return "", nil, fmt.Errorf("mention %q is a group — mention a person", m)
+		}
+		// Bare digits may be a phone number or a LID's digits.
+		cands := []types.JID{given}
+		if !strings.Contains(m, "@") {
+			cands = append(cands, types.NewJID(given.User, types.HiddenUserServer))
+		}
+		jid, forms := given, []string{given.User}
+		if to.Server == types.GroupServer {
+			if members == nil {
+				if members, err = people.members(ctx, to); err != nil {
+					return "", nil, fmt.Errorf("mention: cannot read the group's members: %w", err)
+				}
+			}
+			p, ok := findMember(members, cands)
+			if !ok {
+				return "", nil, fmt.Errorf("mention %s is not a member of this group — mention a member by phone number or v_messages.sender_jid", m)
+			}
+			jid = p.JID.ToNonAD()
+			forms = nil
+			for _, f := range []types.JID{p.JID, p.PhoneNumber, p.LID} {
+				if !f.IsEmpty() {
+					forms = append(forms, f.User)
+				}
+			}
+		} else if len(cands) > 1 && people.isLID != nil && people.isLID(ctx, cands[1]) {
+			jid = cands[1]
 		}
 		if !strings.Contains(text, "@"+jid.User) {
-			return nil, fmt.Errorf("mention %s: the text must contain @%s where the name should appear", m, jid.User)
+			found := false
+			for _, f := range forms {
+				if f != jid.User && strings.Contains(text, "@"+f) {
+					text, found = strings.ReplaceAll(text, "@"+f, "@"+jid.User), true
+					break
+				}
+			}
+			if !found {
+				return "", nil, fmt.Errorf("mention %s: the text must contain @%s where the name should appear", m, jid.User)
+			}
 		}
 		if !seen[jid.String()] {
 			seen[jid.String()] = true
 			out = append(out, jid.String())
 		}
 	}
-	return out, nil
+	return text, out, nil
+}
+
+// findMember returns the member any of cands names, by the JID the
+// group addresses them with, their phone number or their LID.
+func findMember(members []types.GroupParticipant, cands []types.JID) (types.GroupParticipant, bool) {
+	for _, p := range members {
+		for _, c := range cands {
+			for _, f := range []types.JID{p.JID, p.PhoneNumber, p.LID} {
+				if !f.IsEmpty() && f.ToNonAD() == c {
+					return p, true
+				}
+			}
+		}
+	}
+	return types.GroupParticipant{}, false
 }
 
 // sentEvent is the message event WhatsApp would have delivered had the
@@ -186,7 +256,7 @@ type recordFunc func(v *events.Message, forwardOf int64) error
 // startSend serves the send endpoint for the workspace at root and
 // advertises it in .whatskept/live.json. The returned stop closes the
 // listener and removes the advertisement.
-func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceFunc, fetch fetchFunc, record recordFunc, ops chatOps) (stop func(), err error) {
+func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceFunc, fetch fetchFunc, record recordFunc, people mentionPeople, ops chatOps) (stop func(), err error) {
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, err
@@ -215,11 +285,6 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 			reply(http.StatusBadRequest, sendReply{Error: "a forward sends the original as it is — no text, reply_to or mentions with it"})
 			return
 		}
-		mentioned, err := mentionJIDs(req.Text, req.Mentions)
-		if err != nil {
-			reply(http.StatusBadRequest, sendReply{Error: err.Error()})
-			return
-		}
 		if req.Forward == "" && strings.TrimSpace(req.Text) == "" {
 			reply(http.StatusBadRequest, sendReply{Error: "empty message text"})
 			return
@@ -227,10 +292,15 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 
 		ctx, cancel := context.WithTimeout(r.Context(), sendTimeout)
 		defer cancel()
+		text, mentioned, err := resolveMentions(ctx, people, to, req.Text, req.Mentions)
+		if err != nil {
+			reply(http.StatusBadRequest, sendReply{Error: err.Error()})
+			return
+		}
 		// A reply is the same text carrying a quote of its target — the
 		// shape textOf reads back, so recording links ZPARENTMESSAGE. A
 		// mention rides in the same context.
-		msg := &waE2E.Message{Conversation: proto.String(req.Text)}
+		msg := &waE2E.Message{Conversation: proto.String(text)}
 		var info *waE2E.ContextInfo
 		var forwardOf int64
 		if req.Forward != "" {
@@ -265,7 +335,7 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 		}
 		if info != nil {
 			msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-				Text: proto.String(req.Text), ContextInfo: info}}
+				Text: proto.String(text), ContextInfo: info}}
 		}
 		id, ts, err := deliver(ctx, to, msg)
 		if err != nil {
@@ -419,6 +489,13 @@ func StartFakeSend(root string) (stop func(), err error) {
 			_, err := w.Apply(context.Background(), forwardPlan(decide(v, nil), forwardOf))
 			return err
 		},
+		mentionPeople{members: func(context.Context, types.JID) ([]types.GroupParticipant, error) {
+			// Every fake group has the same two phone-addressed members.
+			return []types.GroupParticipant{
+				{JID: types.NewJID("971500000001", types.DefaultUserServer)},
+				{JID: types.NewJID("971500000002", types.DefaultUserServer)},
+			}, nil
+		}},
 		w.chatOps(func(context.Context, archiveTarget, bool) error { return nil },
 			func(context.Context, archiveTarget, bool) error { return nil },
 			&listOps{
