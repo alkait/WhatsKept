@@ -14,12 +14,13 @@ import (
 )
 
 // Model defaults, ported from the original repo (validated on real
-// Arabic/English WhatsApp archives).
+// Arabic/English WhatsApp archives). Image and voice moved to
+// gemini-3.5-flash-lite when OpenRouter retired gemini-2.5-flash.
 const (
 	// ImageModel is a cheap, strong multilingual-OCR vision model.
-	ImageModel = "google/gemini-2.5-flash"
+	ImageModel = "google/gemini-3.5-flash-lite"
 	// VoiceModel must be an audio-input model.
-	VoiceModel = "google/gemini-2.5-flash"
+	VoiceModel = "google/gemini-3.5-flash-lite"
 	// DocumentModel only acks — the text comes from the file-parser
 	// plugin, so the cheapest capable model wins.
 	DocumentModel = "google/gemini-2.5-flash-lite"
