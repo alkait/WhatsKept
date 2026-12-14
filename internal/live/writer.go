@@ -568,7 +568,7 @@ func (w *Writer) Apply(ctx context.Context, p plan) (Result, error) {
 	// A download that fails is a skip, not an error: the message is on
 	// the phone and the next backup brings the row and the file together,
 	// which is strictly better than a row pointing at nothing.
-	if p.Media != nil && p.Media.CopyFrom == 0 && !p.Media.RowOnly {
+	if p.Media != nil && p.Media.CopyFrom == 0 && !p.Media.RowOnly && p.Media.Data == nil {
 		if w.download == nil {
 			return Result{Action: actionSkip, Reason: "media capture disabled"}, nil
 		}

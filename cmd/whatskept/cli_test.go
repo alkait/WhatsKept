@@ -459,7 +459,10 @@ func TestCLISendUsage(t *testing.T) {
 		{"send", "+971500000001", "--forward"}, {"send", "+971500000001", "--forward", "X", "extra"},
 		{"send", "+971500000001", "hi", "--mention"}, {"send", "+971500000001", "hi", "--mention", ""},
 		{"send", "+971500000001", "hi", "--reply-to", "X", "--reply-to", "Y"},
-		{"send", "+971500000001", "--forward", "X", "--mention", "+971500000002"}} {
+		{"send", "+971500000001", "--forward", "X", "--mention", "+971500000002"},
+		{"send", "+971500000001", "--voice"}, {"send", "+971500000001", "--voice", ""},
+		{"send", "+971500000001", "--voice", "a.ogg", "--mention", "+971500000002"},
+		{"send", "+971500000001", "--voice", "a.ogg", "--reply-to"}} {
 		code, _, stderr := run(t, t.TempDir(), args...)
 		if code != 2 {
 			t.Errorf("%v: exit %d, want 2", args, code)
@@ -523,7 +526,7 @@ func sendWorkspace(t *testing.T) string {
 			ZPARTNERNAME TEXT, ZMESSAGECOUNTER INTEGER,
 			ZLASTMESSAGE INTEGER, ZLASTMESSAGEDATE REAL, ZLASTMESSAGETEXT TEXT, ZARCHIVED INTEGER);
 		CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMEMBERJID TEXT);
-		CREATE TABLE ZWAMEDIAITEM (Z_PK INTEGER PRIMARY KEY, ZMESSAGE INTEGER, ZMEDIALOCALPATH TEXT,
+		CREATE TABLE ZWAMEDIAITEM (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, Z_OPT INTEGER, ZMESSAGE INTEGER, ZMEDIALOCALPATH TEXT,
 			ZFILESIZE INTEGER, ZMOVIEDURATION INTEGER, ZAUTHORNAME TEXT, ZTITLE TEXT,
 			ZMEDIAKEY BLOB, ZMETADATA BLOB, ZVCARDSTRING TEXT);
 		CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER, Z_NAME TEXT, Z_SUPER INTEGER, Z_MAX INTEGER);
@@ -642,6 +645,36 @@ func TestCLISendForward(t *testing.T) {
 
 	code, stdout, stderr = run(t, dir, "send", "+971500000002", "--forward", "NOPE")
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "cannot forward: no message with stanza ID") {
+		t.Errorf("exit %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
+func TestCLISendVoice(t *testing.T) {
+	dir := sendWorkspace(t)
+	run(t, dir, "send", "+971500000001", "voice coming")
+	if err := os.WriteFile(filepath.Join(dir, "note.ogg"), []byte("OggS fake"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := run(t, dir, "send", "+971500000001", "--voice", "note.ogg", "--reply-to", "FAKE1")
+	if code != 0 || !strings.HasPrefix(stdout, "sent id=FAKE2 chat=971500000001@s.whatsapp.net ") || stderr != "" {
+		t.Fatalf("exit %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, backup.ChatStorageName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var typ int
+	var parent sql.NullInt64
+	if err := db.QueryRow(`SELECT ZMESSAGETYPE, ZPARENTMESSAGE FROM ZWAMESSAGE WHERE ZSTANZAID = 'FAKE2'`).Scan(&typ, &parent); err != nil {
+		t.Fatal(err)
+	}
+	if typ != 3 || !parent.Valid {
+		t.Errorf("row: type=%d parent=%v", typ, parent)
+	}
+
+	code, stdout, stderr = run(t, dir, "send", "+971500000001", "--voice", "missing.ogg")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "no such file") {
 		t.Errorf("exit %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 }

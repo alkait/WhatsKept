@@ -11,55 +11,76 @@ import (
 	"whatskept/internal/workspace"
 )
 
-// sendArgs parses send's arguments: <chat> --forward <stanza-id>, or
+// sendOpts is one parsed send: text (with an optional reply and
+// mentions), a voice note (with an optional reply), or a forward.
+type sendOpts struct {
+	chat, text, replyTo, forward, voice string
+	mentions                            []string
+}
+
+// sendArgs parses send's arguments: <chat> --forward <stanza-id>;
+// <chat> --voice <file> optionally followed by one --reply-to; or
 // <chat> <text> followed by at most one --reply-to and any number of
 // --mention, each with a value.
-func sendArgs(args []string) (chat, text, replyTo, forward string, mentions []string, ok bool) {
+func sendArgs(args []string) (o sendOpts, ok bool) {
 	if len(args) < 2 {
 		return
 	}
-	chat = args[0]
-	if args[1] == "--forward" {
+	o.chat = args[0]
+	rest := args[2:]
+	switch args[1] {
+	case "--forward":
 		if len(args) != 3 || args[2] == "" {
 			return
 		}
-		return chat, "", "", args[2], nil, true
+		o.forward = args[2]
+		return o, true
+	case "--voice":
+		if len(args) < 3 || args[2] == "" {
+			return
+		}
+		o.voice, rest = args[2], args[3:]
+	default:
+		o.text = args[1]
 	}
-	text = args[1]
-	for rest := args[2:]; len(rest) > 0; rest = rest[2:] {
+	for ; len(rest) > 0; rest = rest[2:] {
 		if len(rest) < 2 || rest[1] == "" {
 			return
 		}
 		switch {
-		case rest[0] == "--reply-to" && replyTo == "":
-			replyTo = rest[1]
-		case rest[0] == "--mention":
-			mentions = append(mentions, rest[1])
+		case rest[0] == "--reply-to" && o.replyTo == "":
+			o.replyTo = rest[1]
+		case rest[0] == "--mention" && o.voice == "":
+			o.mentions = append(o.mentions, rest[1])
 		default:
 			return
 		}
 	}
-	return chat, text, replyTo, "", mentions, true
+	return o, true
 }
 
-// runSend hands one text message to the `whatskept live` process
-// running in this workspace — live owns the WhatsApp connection, so it
-// does the sending and records the message in the database. A non-empty
-// replyTo is the stanza ID of the message to quote; a non-empty forward
-// is the stanza ID of a message to forward instead of sending text.
-// Each of mentions is @-mentioned in the text.
-func runSend(chat, text, replyTo, forward string, mentions []string) error {
+// runSend hands one message to the `whatskept live` process running in
+// this workspace — live owns the WhatsApp connection, so it does the
+// sending and records the message in the database.
+func runSend(o sendOpts) error {
 	root, err := workspace.Find()
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	send := func() (live.Sent, error) { return live.Send(ctx, root, chat, text, replyTo, mentions...) }
-	if forward != "" {
-		send = func() (live.Sent, error) { return live.Forward(ctx, root, chat, forward) }
+	var sent live.Sent
+	switch {
+	case o.forward != "":
+		sent, err = live.Forward(ctx, root, o.chat, o.forward)
+	case o.voice != "":
+		var audio []byte
+		if audio, err = live.ReadVoice(o.voice); err == nil {
+			sent, err = live.SendVoice(ctx, root, o.chat, audio, o.replyTo)
+		}
+	default:
+		sent, err = live.Send(ctx, root, o.chat, o.text, o.replyTo, o.mentions...)
 	}
-	sent, err := send()
 	if err != nil {
 		return err
 	}
