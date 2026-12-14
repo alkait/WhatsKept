@@ -141,11 +141,10 @@ func Run(ctx context.Context, root string) error {
 
 	// applyMsg writes one message event and returns a log suffix saying
 	// what happened, plus the write error if there was one. forwardOf
-	// is the original's Z_PK when v is a forward we sent, else 0; data
-	// is an attachment we uploaded ourselves.
-	applyMsg := func(v *events.Message, forwardOf int64, data []byte) (string, error) {
+	// is the original's Z_PK when v is a forward we sent, else 0.
+	applyMsg := func(v *events.Message, forwardOf int64) (string, error) {
 		ctx := context.Background()
-		res, err := w.Apply(ctx, sentPlan(decide(v, decryptSecret(ctx, client, v)), forwardOf, data))
+		res, err := w.Apply(ctx, forwardPlan(decide(v, decryptSecret(ctx, client, v)), forwardOf))
 		if err != nil {
 			writeErrs.Add(1)
 			return fmt.Sprintf(" write=ERROR(%v)", err), err
@@ -220,7 +219,7 @@ func Run(ctx context.Context, root string) error {
 			fetcher.handle(v)
 		case *events.Message:
 			msgCount.Add(1)
-			outcome, _ := applyMsg(v, 0, nil)
+			outcome, _ := applyMsg(v, 0)
 			logMessage(v, outcome)
 		case *events.DeleteForMe:
 			// "Delete for me" does NOT travel as a revoke — WhatsApp
@@ -432,17 +431,11 @@ func Run(ctx context.Context, root string) error {
 		w.quote,
 		w.forwardSource,
 		fetcher.fetch,
-		voiceOps{
-			encode: encodeVoice,
-			upload: func(ctx context.Context, data []byte) (whatsmeow.UploadResponse, error) {
-				return client.Upload(ctx, data, whatsmeow.MediaAudio)
-			},
-		},
-		func(v *events.Message, forwardOf int64, data []byte) error {
+		func(v *events.Message, forwardOf int64) error {
 			if id := client.Store.ID; id != nil {
 				v.Info.Sender = id.ToNonAD()
 			}
-			outcome, err := applyMsg(v, forwardOf, data)
+			outcome, err := applyMsg(v, forwardOf)
 			logMessage(v, outcome)
 			return err
 		},

@@ -364,8 +364,6 @@ func writeSendWorkspace(t *testing.T) string {
 		ALTER TABLE ZWACHATSESSION ADD COLUMN ZSESSIONTYPE INTEGER;
 		ALTER TABLE ZWACHATSESSION ADD COLUMN ZLASTMESSAGE INTEGER;
 		ALTER TABLE ZWACHATSESSION ADD COLUMN ZLASTMESSAGETEXT TEXT;
-		ALTER TABLE ZWAMEDIAITEM ADD COLUMN Z_ENT INTEGER;
-		ALTER TABLE ZWAMEDIAITEM ADD COLUMN Z_OPT INTEGER;
 		ALTER TABLE ZWAMEDIAITEM ADD COLUMN ZMOVIEDURATION INTEGER;
 		ALTER TABLE ZWAMEDIAITEM ADD COLUMN ZMEDIAKEY BLOB;
 		ALTER TABLE ZWAMEDIAITEM ADD COLUMN ZMETADATA BLOB;
@@ -457,31 +455,6 @@ func TestSend(t *testing.T) {
 	res = call(t, sess, "send", map[string]any{"to": "+971502222222", "forward": "s3"}, nil)
 	if !res.IsError || !strings.Contains(errText(res), "cannot forward") {
 		t.Errorf("forward without stored download details: want an error, got %q", errText(res))
-	}
-	// A voice note is read from a file on this machine and sent as one.
-	voice := filepath.Join(t.TempDir(), "note.ogg")
-	if err := os.WriteFile(voice, []byte("OggS fake"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if res := call(t, sess, "send", map[string]any{"to": "+971501111111", "voice_file": voice, "reply_to": "s1"}, &sent); res.IsError {
-		t.Fatalf("voice: %s", errText(res))
-	}
-	call(t, sess, "query", map[string]any{"sql": "SELECT message_type_name, reply_to_id FROM v_messages WHERE stanza_id = '" + sent.ID + "'"}, &out)
-	if sent.Warning != "" || len(out.Rows) != 1 || out.Rows[0][1] != float64(1) {
-		t.Errorf("voice: warning %q, rows = %v", sent.Warning, out.Rows)
-	}
-	for _, c := range []struct {
-		args map[string]any
-		want string
-	}{
-		{map[string]any{"to": "+971501111111", "voice_file": voice, "text": "hi"}, "a voice note goes alone"},
-		{map[string]any{"to": "+971501111111", "voice_file": "note.ogg"}, "must be an absolute path"},
-		{map[string]any{"to": "+971501111111", "voice_file": filepath.Dir(voice)}, "is not a file"},
-		{map[string]any{"to": "+971501111111", "voice_file": voice + ".missing"}, "no such file"},
-	} {
-		if res := call(t, sess, "send", c.args, nil); !res.IsError || !strings.Contains(errText(res), c.want) {
-			t.Errorf("%v: want %q, got %q", c.args, c.want, errText(res))
-		}
 	}
 }
 

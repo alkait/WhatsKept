@@ -264,11 +264,7 @@ func runAwait(ctx context.Context, id string) error {
 	select {
 	case v := <-got:
 		mentions := v.Message.GetExtendedTextMessage().GetContextInfo().GetMentionedJID()
-		line := fmt.Sprintf("got id=%s mentions=%s", v.Info.ID, strings.Join(mentions, ","))
-		if a := v.Message.GetAudioMessage(); a != nil {
-			line += fmt.Sprintf(" audio ptt=%v seconds=%d waveform=%d", a.GetPTT(), a.GetSeconds(), len(a.GetWaveform()))
-		}
-		fmt.Println(line)
+		fmt.Printf("got id=%s mentions=%s\n", v.Info.ID, strings.Join(mentions, ","))
 		return nil
 	case <-time.After(60 * time.Second):
 		return fmt.Errorf("message %s never arrived within 60s", id)

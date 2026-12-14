@@ -27,10 +27,6 @@ SQLite database, etc.) sits at the workspace root. Secrets come from
   each `--mention` @-mentions a person, whose `@<number>` the text must carry;
   in a group the person must be a member and is mentioned the way the
   group addresses them (by LID in a LID group).
-  `whatskept send <chat> --voice <audio-file> [--reply-to <stanza-id>]`
-  sends audio as a voice note (PTT): live re-encodes it to Ogg Opus with
-  ffmpeg, reads the duration and waveform off it, uploads it, and
-  queues it for transcription like a received one.
   `whatskept send <chat> --forward <stanza-id>` forwards a message from
   any chat instead — attachments by their stored download details, the
   phone re-uploading any the CDN has dropped. The hand-off is a

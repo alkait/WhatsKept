@@ -25,9 +25,6 @@ Usage:
                                      [--mention <phone|jid>]… @-mentions a person (in a group,
                                      a member); the text must contain @<number> where their
                                      name should appear
-  whatskept send <chat> --voice <audio-file>
-                                     send audio as a voice note (any format ffmpeg reads; needs
-                                     ffmpeg where live runs) [--reply-to <stanza-id>]
   whatskept send <chat> --forward <stanza-id>
                                      forward a message (text, image, voice note, document) to a chat
   whatskept archive <chat>           archive a chat through the running live
@@ -97,12 +94,12 @@ func main() {
 			os.Exit(1)
 		}
 	case "send":
-		o, ok := sendArgs(os.Args[2:])
+		chat, text, replyTo, forward, mentions, ok := sendArgs(os.Args[2:])
 		if !ok {
-			fmt.Fprint(os.Stderr, "send requires a chat (phone number or JID) and the message text, then optionally --reply-to <stanza-id> and any number of --mention <phone|jid>; or a chat, --voice <audio-file> and optionally --reply-to <stanza-id>; or a chat and --forward <stanza-id>\n\n"+usage)
+			fmt.Fprint(os.Stderr, "send requires a chat (phone number or JID) and the message text, then optionally --reply-to <stanza-id> and any number of --mention <phone|jid>; or a chat and --forward <stanza-id>\n\n"+usage)
 			os.Exit(2)
 		}
-		if err := runSend(o); err != nil {
+		if err := runSend(chat, text, replyTo, forward, mentions); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			os.Exit(1)
 		}

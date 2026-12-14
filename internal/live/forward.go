@@ -237,16 +237,11 @@ func protoFields(b []byte) (wireFields, error) {
 	return f, nil
 }
 
-// sentPlan completes the recording of a message we sent: a forward
-// copies the original's derived text instead of downloading the file,
-// and an attachment we uploaded stores the bytes we already have.
-func sentPlan(p plan, forwardOf int64, data []byte) plan {
-	if p.Media != nil {
-		if forwardOf != 0 {
-			p.Media.CopyFrom = forwardOf
-		} else if data != nil {
-			p.Media.Data, p.Media.Size = data, uint64(len(data))
-		}
+// forwardPlan marks the recording of a forward we sent, so the writer
+// copies the original's derived text instead of downloading the file.
+func forwardPlan(p plan, forwardOf int64) plan {
+	if forwardOf != 0 && p.Media != nil {
+		p.Media.CopyFrom = forwardOf
 	}
 	return p
 }

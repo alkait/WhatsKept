@@ -622,46 +622,6 @@ func TestMentionSent(t *testing.T) {
 	}
 }
 
-// TestVoiceSent sends a voice note to the tester with `whatskept send
-// --voice`, through the running live, and checks the tester receives a
-// voice note (PTT) with its duration and waveform, not an audio file,
-// and that it is recorded and queued for transcription.
-func TestVoiceSent(t *testing.T) {
-	cfg := loadConfig(t)
-	stanza, _ := sendText(t, cfg, "voice-reply-me")
-	db := openWorkspaceDB(t, cfg)
-	pk := waitForRow(t, db, stanza)
-
-	var testerChat string
-	if err := db.QueryRow(`SELECT cs.ZCONTACTJID FROM ZWAMESSAGE m
-		JOIN ZWACHATSESSION cs ON cs.Z_PK = m.ZCHATSESSION WHERE m.Z_PK = ?`, pk).Scan(&testerChat); err != nil {
-		t.Fatal(err)
-	}
-	voice, err := filepath.Abs(filepath.Join("testdata", "voice.opus"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := whatskept(t, cfg, buildWhatskept(t), "send", testerChat, "--voice", voice, "--reply-to", stanza)
-	m := sentID.FindStringSubmatch(out)
-	if m == nil {
-		t.Fatalf("no stanza ID in send output: %s", out)
-	}
-	sent := waitForRow(t, db, m[1])
-
-	got := tester(t, "await", m[1])
-	if !strings.Contains(got, "audio ptt=true seconds=3 waveform=64") {
-		t.Errorf("tester received %q, want a 3-second voice note with a waveform", strings.TrimSpace(got))
-	}
-	var typ int
-	var parent sql.NullInt64
-	if err := db.QueryRow(`SELECT ZMESSAGETYPE, ZPARENTMESSAGE FROM ZWAMESSAGE WHERE Z_PK = ?`, sent).Scan(&typ, &parent); err != nil {
-		t.Fatal(err)
-	}
-	if typ != 3 || parent.Int64 != pk {
-		t.Errorf("row: type=%d parent=%v, want 3 and %d", typ, parent, pk)
-	}
-}
-
 // buildWhatskept builds the CLI from this checkout and returns its path.
 func buildWhatskept(t *testing.T) string {
 	t.Helper()

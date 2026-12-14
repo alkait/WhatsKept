@@ -16,7 +16,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,7 +28,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
@@ -66,8 +64,6 @@ type sendRequest struct {
 	// Mentions are the people the text @-mentions (phone numbers or
 	// user JIDs); each must appear in the text as @<number>.
 	Mentions []string `json:"mentions,omitempty"`
-	// Voice is an audio file to send as a voice note instead of text.
-	Voice []byte `json:"voice,omitempty"`
 }
 
 type sendReply struct {
@@ -254,14 +250,13 @@ func sentEvent(to types.JID, id types.MessageID, ts time.Time, msg *waE2E.Messag
 }
 
 // recordFunc stores a sent message. forwardOf is the Z_PK of the
-// original when the message is a forward, else 0; data is the bytes of
-// an attachment we uploaded ourselves, stored instead of downloaded.
-type recordFunc func(v *events.Message, forwardOf int64, data []byte) error
+// original when the message is a forward, else 0.
+type recordFunc func(v *events.Message, forwardOf int64) error
 
 // startSend serves the send endpoint for the workspace at root and
 // advertises it in .whatskept/live.json. The returned stop closes the
 // listener and removes the advertisement.
-func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceFunc, fetch fetchFunc, voice voiceOps, record recordFunc, people mentionPeople, ops chatOps) (stop func(), err error) {
+func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceFunc, fetch fetchFunc, record recordFunc, people mentionPeople, ops chatOps) (stop func(), err error) {
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, err
@@ -277,8 +272,7 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 	mux.HandleFunc("POST /"+token+"/send", func(rw http.ResponseWriter, r *http.Request) {
 		reply := func(status int, v sendReply) { writeJSON(rw, status, v) }
 		var req sendRequest
-		// Room for a voice note, base64-encoded.
-		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, VoiceMaxBytes/3*4+1<<20)).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<20)).Decode(&req); err != nil {
 			reply(http.StatusBadRequest, sendReply{Error: "bad request: " + err.Error()})
 			return
 		}
@@ -291,15 +285,7 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 			reply(http.StatusBadRequest, sendReply{Error: "a forward sends the original as it is — no text, reply_to or mentions with it"})
 			return
 		}
-		if req.Voice != nil && (req.Text != "" || req.Forward != "" || len(req.Mentions) > 0) {
-			reply(http.StatusBadRequest, sendReply{Error: "a voice note goes alone — no text, forward or mentions with it (reply_to is fine)"})
-			return
-		}
-		if len(req.Voice) > VoiceMaxBytes {
-			reply(http.StatusBadRequest, sendReply{Error: fmt.Sprintf("the audio is over %d MiB", VoiceMaxBytes>>20)})
-			return
-		}
-		if req.Forward == "" && req.Voice == nil && strings.TrimSpace(req.Text) == "" {
+		if req.Forward == "" && strings.TrimSpace(req.Text) == "" {
 			reply(http.StatusBadRequest, sendReply{Error: "empty message text"})
 			return
 		}
@@ -351,21 +337,6 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 			msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 				Text: proto.String(text), ContextInfo: info}}
 		}
-		var uploaded []byte
-		if req.Voice != nil {
-			note, err := voice.encode(ctx, req.Voice)
-			if err != nil {
-				reply(http.StatusBadRequest, sendReply{Error: "cannot send the voice note: " + err.Error()})
-				return
-			}
-			up, err := voice.upload(ctx, note.Ogg)
-			if err != nil {
-				logf("voice upload for %s FAILED: %v", to, err)
-				reply(http.StatusBadGateway, sendReply{Error: "voice note upload failed: " + err.Error()})
-				return
-			}
-			msg, uploaded = voiceMessage(note, up, info), note.Ogg
-		}
 		id, ts, err := deliver(ctx, to, msg)
 		if err != nil {
 			logf("send to %s FAILED: %v", to, err)
@@ -373,7 +344,7 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 			return
 		}
 		out := sendReply{Sent: Sent{ID: string(id), Chat: to.String(), Ts: ts.UTC().Format(time.RFC3339)}}
-		if err := record(sentEvent(to, id, ts, msg), forwardOf, uploaded); err != nil {
+		if err := record(sentEvent(to, id, ts, msg), forwardOf); err != nil {
 			out.Warning = "sent, but not recorded in the database: " + err.Error()
 		}
 		reply(http.StatusOK, out)
@@ -514,15 +485,8 @@ func StartFakeSend(root string) (stop func(), err error) {
 		func(_ context.Context, src forwardSource) (string, []byte, error) {
 			return src.Media.DirectPath, make([]byte, 32), nil
 		},
-		voiceOps{
-			// The audio is taken as Ogg Opus already: no ffmpeg needed.
-			encode: func(_ context.Context, audio []byte) (voiceNote, error) {
-				return voiceNote{Ogg: audio, Seconds: 1, Waveform: make([]byte, waveformBars)}, nil
-			},
-			upload: fakeUpload,
-		},
-		func(v *events.Message, forwardOf int64, data []byte) error {
-			_, err := w.Apply(context.Background(), sentPlan(decide(v, nil), forwardOf, data))
+		func(v *events.Message, forwardOf int64) error {
+			_, err := w.Apply(context.Background(), forwardPlan(decide(v, nil), forwardOf))
 			return err
 		},
 		mentionPeople{members: func(context.Context, types.JID) ([]types.GroupParticipant, error) {
@@ -567,17 +531,6 @@ func (w *Writer) chatOps(archive, read func(context.Context, archiveTarget, bool
 // in text as @<number>.
 func Send(ctx context.Context, root, to, text, replyTo string, mentions ...string) (Sent, error) {
 	r, err := post[sendReply](ctx, root, "send", sendRequest{To: to, Text: text, ReplyTo: replyTo, Mentions: mentions})
-	return r.Sent, err
-}
-
-// SendVoice asks the running live to send audio (any format ffmpeg
-// reads) to chat `to` as a voice note. A non-empty replyTo is the stanza
-// ID of a message in that chat to quote.
-func SendVoice(ctx context.Context, root, to string, audio []byte, replyTo string) (Sent, error) {
-	if len(audio) == 0 {
-		return Sent{}, errors.New("the audio file is empty")
-	}
-	r, err := post[sendReply](ctx, root, "send", sendRequest{To: to, Voice: audio, ReplyTo: replyTo})
 	return r.Sent, err
 }
 
@@ -655,17 +608,3 @@ func post[R interface{ errText() string }](ctx context.Context, root, op string,
 func (r sendReply) errText() string    { return r.Error }
 func (r archiveReply) errText() string { return r.Error }
 func (r readReply) errText() string    { return r.Error }
-
-// fakeUpload stands in for WhatsApp's media servers: nothing leaves the
-// machine, and the download details are made up.
-func fakeUpload(_ context.Context, data []byte) (whatsmeow.UploadResponse, error) {
-	sum := sha256.Sum256(data)
-	return whatsmeow.UploadResponse{
-		URL:           "https://mmg.whatsapp.net/fake",
-		DirectPath:    "/fake/" + hex.EncodeToString(sum[:8]),
-		MediaKey:      make([]byte, 32),
-		FileEncSHA256: sum[:],
-		FileSHA256:    sum[:],
-		FileLength:    uint64(len(data)),
-	}, nil
-}
