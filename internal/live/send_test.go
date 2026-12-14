@@ -48,6 +48,9 @@ type fakeWire struct {
 	lists   []appstate.PatchInfo
 
 	memberReads int // group member lookups
+
+	// upload remembers the voice notes it uploaded.
+	uploads [][]byte
 }
 
 // listOps is the endpoint's list operations over w, with this wire
@@ -137,9 +140,9 @@ func sendFixture(t *testing.T) (*Writer, string, *fakeWire) {
 		t.Fatal(err)
 	}
 	wire := &fakeWire{}
-	stop, err := startSend(root, wire.deliver, w.quote, w.forwardSource, wire.fetch,
-		func(v *events.Message, forwardOf int64) error {
-			_, err := w.Apply(context.Background(), forwardPlan(decide(v, nil), forwardOf))
+	stop, err := startSend(root, wire.deliver, w.quote, w.forwardSource, wire.fetch, wire.upload,
+		func(v *events.Message, forwardOf int64, data []byte) error {
+			_, err := w.Apply(context.Background(), sentPlan(decide(v, nil), forwardOf, data))
 			return err
 		},
 		mentionPeople{members: wire.members, isLID: wire.isLID},
@@ -527,7 +530,7 @@ func TestSendDeliveryFailure(t *testing.T) {
 func TestSendRecordFailureWarns(t *testing.T) {
 	root := initWorkspace(t)
 	wire := &fakeWire{}
-	stop, err := startSend(root, wire.deliver, nil, nil, nil, func(*events.Message, int64) error {
+	stop, err := startSend(root, wire.deliver, nil, nil, nil, nil, func(*events.Message, int64, []byte) error {
 		return errors.New("database is locked")
 	}, mentionPeople{}, chatOps{})
 	if err != nil {
@@ -580,7 +583,7 @@ func TestSendEndpointLifecycle(t *testing.T) {
 	}
 
 	wire := &fakeWire{}
-	stop, err := startSend(root, wire.deliver, nil, nil, nil, func(*events.Message, int64) error { return nil }, mentionPeople{}, chatOps{})
+	stop, err := startSend(root, wire.deliver, nil, nil, nil, nil, func(*events.Message, int64, []byte) error { return nil }, mentionPeople{}, chatOps{})
 	if err != nil {
 		t.Fatal(err)
 	}

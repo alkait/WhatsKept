@@ -181,7 +181,9 @@ func newMCPServer(dbPath string) *mcp.Server {
 			"in that chat to quote. Optional `mentions` @-mentions people (v_messages.sender_jid values " +
 			"exactly as stored, or phone numbers; in a group, members only); the text must contain @<number> for each — the part of the " +
 			"JID before the @ — where their name should appear. To forward instead, give `forward` (a v_messages.stanza_id from " +
-			"any chat: text, link, image, video, GIF, sticker, voice note or document) and no `text`. Irreversible and " +
+			"any chat: text, link, image, video, GIF, sticker, voice note or document) and no `text`. To send a voice " +
+			"note (played in the chat like one recorded in the app, not a file), give `voice_file` — the absolute path of an " +
+			"Ogg Opus file, mono, at most 16 MiB, on the machine running whatskept; it is sent as it is, so convert other audio first — and no `text`. Irreversible and " +
 			"seen by real people: send only what the user explicitly asked for, to the chat they " +
 			"named. Needs `whatskept live` running.",
 	}, s.send)
@@ -404,12 +406,28 @@ type sendIn struct {
 	Mentions []string `json:"mentions,omitempty" jsonschema:"optional: people to @-mention — v_messages.sender_jid values exactly as stored (often …@lid), or phone numbers; in a group, members only; the text must contain @<number> (the JID's part before the @) for each"`
 	// Forward sends an existing message on, marked forwarded.
 	Forward string `json:"forward,omitempty" jsonschema:"optional: v_messages.stanza_id of a message (any chat) to forward to 'to' — instead of text"`
+	// VoiceFile sends an audio file as a voice note.
+	VoiceFile string `json:"voice_file,omitempty" jsonschema:"optional: absolute path, on the machine running whatskept, of an Ogg Opus file (mono, at most 16 MiB; other formats are refused) to send as a voice note — instead of text; reply_to may go with it"`
 }
 
 // send hands the message to the live process of the workspace the
 // database sits in; live owns the WhatsApp connection.
 func (s *server) send(ctx context.Context, _ *mcp.CallToolRequest, in sendIn) (*mcp.CallToolResult, live.Sent, error) {
 	root := filepath.Dir(s.dbPath)
+	if in.VoiceFile != "" {
+		if in.Text != "" || in.Forward != "" || len(in.Mentions) > 0 {
+			return nil, live.Sent{}, errors.New("a voice note goes alone — leave text, forward and mentions empty (reply_to is fine)")
+		}
+		if !filepath.IsAbs(in.VoiceFile) {
+			return nil, live.Sent{}, errors.New("voice_file must be an absolute path")
+		}
+		audio, err := live.ReadVoice(in.VoiceFile)
+		if err != nil {
+			return nil, live.Sent{}, err
+		}
+		sent, err := live.SendVoice(ctx, root, in.To, audio, in.ReplyTo)
+		return nil, sent, err
+	}
 	if in.Forward == "" {
 		sent, err := live.Send(ctx, root, in.To, in.Text, in.ReplyTo, in.Mentions...)
 		return nil, sent, err

@@ -31,8 +31,8 @@ random 5–15 seconds between calls.
 
 ## Sending — only when asked
 
-`send` delivers a text message from the user's own WhatsApp account,
-or forwards an existing one; real people read it and it cannot be
+`send` delivers a text message or a voice note from the user's own
+WhatsApp account, or forwards an existing one; real people read it and it cannot be
 taken back.
 
 - Send only when the user explicitly asked for it, in this
@@ -60,6 +60,13 @@ taken back.
   words or files into another chat: do it only when the user named
   both the message and the destination. An expired attachment is
   re-uploaded by the user's phone, which can take a few seconds.
+- To send a voice note — it plays in the chat like one recorded in
+  the app, not as an audio file — pass `voice_file`: the absolute path
+  of a file on the machine running whatskept, and no `text` or
+  `mentions`. `reply_to` may go with it. The file must already be
+  Ogg Opus, mono, at most 16 MiB (`.ogg` / `.opus`); it is sent
+  exactly as it is and anything else is refused. Getting the audio
+  and converting it to that format is up to you.
 - The sent message is in the history immediately. A `warning` in the
   result means it went out but was not stored — do **not** resend.
 - "live is not running" means capture is stopped on the host; tell the
