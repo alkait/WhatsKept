@@ -61,12 +61,15 @@ taken back.
   both the message and the destination. An expired attachment is
   re-uploaded by the user's phone, which can take a few seconds.
 - To send a voice note — it plays in the chat like one recorded in
-  the app, not as an audio file — pass `voice_file`: the absolute path
-  of a file on the machine running whatskept, and no `text` or
-  `mentions`. `reply_to` may go with it. The file must already be
-  Ogg Opus, mono, at most 16 MiB (`.ogg` / `.opus`); it is sent
-  exactly as it is and anything else is refused. Getting the audio
-  and converting it to that format is up to you.
+  the app, not as an audio file — pass `voice_file`: an `https://`
+  URL that downloads the audio directly, or the absolute path of a
+  file on the machine running whatskept. Pass no `text` or `mentions`;
+  `reply_to` may go with it. If the audio isn't on that machine, use a
+  URL: a public direct link (a presigned one is fine), not a share
+  page or a private-network address. Either way the audio must already
+  be Ogg Opus, mono, at most 16 MiB; it is sent exactly as it is and
+  anything else is refused. Getting the audio and converting it to
+  that format is up to you.
 - The sent message is in the history immediately. A `warning` in the
   result means it went out but was not stored — do **not** resend.
 - "live is not running" means capture is stopped on the host; tell the

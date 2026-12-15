@@ -30,10 +30,17 @@ var errVoiceFormat = errors.New("a voice note must be an Ogg Opus file, mono (.o
 // media servers.
 type uploadFunc func(ctx context.Context, data []byte) (whatsmeow.UploadResponse, error)
 
-// ReadVoice reads an audio file to send as a voice note, refusing one
-// past the limit before reading it all, or one that is not mono Ogg
-// Opus.
-func ReadVoice(path string) ([]byte, error) {
+// ReadVoice reads the audio to send as a voice note from a file or an
+// https URL, refusing one past the limit before reading it all, or one
+// that is not mono Ogg Opus.
+func ReadVoice(ctx context.Context, src string) ([]byte, error) {
+	if IsURL(src) {
+		return fetchVoice(ctx, voiceClient, src)
+	}
+	return readVoiceFile(src)
+}
+
+func readVoiceFile(path string) ([]byte, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
 		return nil, err

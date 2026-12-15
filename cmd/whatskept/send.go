@@ -19,7 +19,7 @@ type sendOpts struct {
 }
 
 // sendArgs parses send's arguments: <chat> --forward <stanza-id>;
-// <chat> --voice <file> optionally followed by one --reply-to; or
+// <chat> --voice <file|url> optionally followed by one --reply-to; or
 // <chat> <text> followed by at most one --reply-to and any number of
 // --mention, each with a value.
 func sendArgs(args []string) (o sendOpts, ok bool) {
@@ -75,7 +75,7 @@ func runSend(o sendOpts) error {
 		sent, err = live.Forward(ctx, root, o.chat, o.forward)
 	case o.voice != "":
 		var audio []byte
-		if audio, err = live.ReadVoice(o.voice); err == nil {
+		if audio, err = live.ReadVoice(ctx, o.voice); err == nil {
 			sent, err = live.SendVoice(ctx, root, o.chat, audio, o.replyTo)
 		}
 	default:

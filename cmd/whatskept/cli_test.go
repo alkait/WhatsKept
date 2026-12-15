@@ -684,6 +684,11 @@ func TestCLISendVoice(t *testing.T) {
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "song.mp3: a voice note must be an Ogg Opus file, mono") {
 		t.Errorf("exit %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
+	code, stdout, stderr = run(t, dir, "send", "+971500000001", "--voice", "https://127.0.0.1:1/note.ogg?sig=SECRET")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "download https://127.0.0.1:1/note.ogg: ") ||
+		!strings.Contains(stderr, "not a public address") {
+		t.Errorf("private URL: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
 	code, stdout, stderr = run(t, dir, "send", "+971500000001", "--voice", "missing.ogg")
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "no such file") {
 		t.Errorf("exit %d, stdout = %q, stderr = %q", code, stdout, stderr)

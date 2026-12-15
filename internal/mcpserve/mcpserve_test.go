@@ -479,7 +479,9 @@ func TestSend(t *testing.T) {
 		want string
 	}{
 		{map[string]any{"to": "+971501111111", "voice_file": voice, "text": "hi"}, "a voice note goes alone"},
-		{map[string]any{"to": "+971501111111", "voice_file": "note.ogg"}, "must be an absolute path"},
+		{map[string]any{"to": "+971501111111", "voice_file": "note.ogg"}, "must be an https URL or an absolute path"},
+		{map[string]any{"to": "+971501111111", "voice_file": "http://example.com/note.ogg"}, "must be https"},
+		{map[string]any{"to": "+971501111111", "voice_file": "https://127.0.0.1:1/note.ogg"}, "not a public address"},
 		{map[string]any{"to": "+971501111111", "voice_file": song}, "a voice note must be an Ogg Opus file, mono"},
 		{map[string]any{"to": "+971501111111", "voice_file": filepath.Dir(voice)}, "is not a file"},
 		{map[string]any{"to": "+971501111111", "voice_file": voice + ".missing"}, "no such file"},
