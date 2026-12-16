@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -174,6 +175,28 @@ func TestGetSchema(t *testing.T) {
 	for _, want := range []string{"CREATE VIEW v_messages", "CREATE VIEW v_chats", "messages_fts", "ZWAMESSAGE"} {
 		if !strings.Contains(out.Schema, want) {
 			t.Errorf("schema missing %q", want)
+		}
+	}
+	if !strings.Contains(out.Guide, "## Pitfalls") {
+		t.Error("get_schema has no guide")
+	}
+}
+
+// TestGuidanceFits: clients cut long instructions and descriptions
+// short, silently dropping whatever comes last. Details belong in the
+// tool's description or result, not in the instructions.
+func TestGuidanceFits(t *testing.T) {
+	sess := connect(t, writeFixtureDB(t))
+	if n := utf8.RuneCountInString(sess.InitializeResult().Instructions); n > 3000 {
+		t.Errorf("instructions are %d characters, want at most 3000", n)
+	}
+	tools, err := sess.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if n := utf8.RuneCountInString(tool.Description); n > 2000 {
+			t.Errorf("%s description is %d characters, want at most 2000", tool.Name, n)
 		}
 	}
 }
@@ -485,6 +508,7 @@ func TestSend(t *testing.T) {
 		{map[string]any{"to": "+971501111111", "voice_file": song}, "a voice note must be an Ogg Opus file, mono"},
 		{map[string]any{"to": "+971501111111", "voice_file": filepath.Dir(voice)}, "is not a file"},
 		{map[string]any{"to": "+971501111111", "voice_file": voice + ".missing"}, "no such file"},
+		{map[string]any{"to": "+971501111111", "voice_file": voice + ".missing"}, "offer these two options"},
 	} {
 		if res := call(t, sess, "send", c.args, nil); !res.IsError || !strings.Contains(errText(res), c.want) {
 			t.Errorf("%v: want %q, got %q", c.args, c.want, errText(res))

@@ -20,6 +20,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,8 +33,20 @@ import (
 	"whatskept/internal/live"
 )
 
+// What the agent is told sits where it needs it: instructions.md holds
+// only the rules for every conversation, because some clients cut it
+// short; get_schema returns schema_guide.md; each tool's description
+// covers that tool; and a voice note whatskept cannot find gets
+// voice_upload.md.
+//
 //go:embed instructions.md
 var instructions string
+
+//go:embed schema_guide.md
+var schemaGuide string
+
+//go:embed voice_upload.md
+var voiceUpload string
 
 const (
 	queryTimeout  = 15 * time.Second
@@ -157,13 +170,14 @@ func newMCPServer(dbPath string) *mcp.Server {
 	addTool(mcpServer, &mcp.Tool{
 		Name: "get_schema",
 		Description: "Return the database schema: every CREATE TABLE / CREATE VIEW / " +
-			"CREATE VIRTUAL TABLE statement. Call this once before writing SQL — the " +
+			"CREATE VIRTUAL TABLE statement, and a guide to querying it. Call this once before writing SQL — the " +
 			"views (v_messages, v_chats, v_lists, messages_fts, ...) are the intended query surface.",
 	}, s.getSchema)
 	addTool(mcpServer, &mcp.Tool{
 		Name: "query",
 		Description: "Run a read-only SQL statement against the WhatsApp workspace database " +
-			"and return rows as JSON. Writes are blocked at the connection level. Always " +
+			"and return rows as JSON. Call get_schema first: its guide explains the views and their pitfalls. " +
+			"Timestamps are UTC; `text` is NULL for media, whose text is in side tables. Writes are blocked. Always " +
 			"aggregate or LIMIT; results are capped at " + fmt.Sprint(maxRowCap) + " rows.",
 	}, s.query)
 	addTool(mcpServer, &mcp.Tool{
@@ -175,18 +189,17 @@ func newMCPServer(dbPath string) *mcp.Server {
 	}, s.search)
 	addTool(mcpServer, &mcp.Tool{
 		Name: "send",
-		Description: "Send a WhatsApp text message from the user's own account, or forward one. " +
-			"`to` is a phone number in international format or a chat JID (v_chats.jid — the only " +
-			"way to address a group). Optional `reply_to` is the v_messages.stanza_id of a message " +
-			"in that chat to quote. Optional `mentions` @-mentions people (v_messages.sender_jid values " +
-			"exactly as stored, or phone numbers; in a group, members only); the text must contain @<number> for each — the part of the " +
-			"JID before the @ — where their name should appear. To forward instead, give `forward` (a v_messages.stanza_id from " +
-			"any chat: text, link, image, video, GIF, sticker, voice note or document) and no `text`. To send a voice " +
-			"note (played in the chat like one recorded in the app, not a file), give `voice_file` — a public https URL that " +
-			"downloads the audio directly, or the absolute path of a file on the machine running whatskept. The audio must be " +
-			"Ogg Opus, mono, at most 16 MiB; it is sent as it is, so convert other audio first — and no `text`. Irreversible and " +
-			"seen by real people: send only what the user explicitly asked for, to the chat they " +
-			"named. Needs `whatskept live` running.",
+		Description: "Send a WhatsApp text message or voice note from the user's own account, or forward a message. " +
+			"Irreversible and seen by real people: send only what the user explicitly asked for, to the chat they " +
+			"named; ask if the wording or recipient is ambiguous. `to` is a phone number in international format " +
+			"or a chat JID (v_chats.jid — the only way to address a group). Give exactly one of: `text`, optionally " +
+			"with `reply_to` (the message must be in that chat and not deleted) and `mentions` (WhatsApp shows each " +
+			"name where the text has @<number>, and notifies them); `forward`, alone — text, link, image, video, " +
+			"GIF, sticker, voice note or document, from any chat, only when the user named both the message and the " +
+			"destination (an expired attachment takes a few seconds more); or `voice_file`, optionally with `reply_to` — " +
+			"played in the chat like a note recorded in the app, and sent as it is, so convert other audio first. " +
+			"The sent message is in the history at once. A `warning` means it was sent but not stored: do not " +
+			"resend. Needs `whatskept live` running.",
 	}, s.send)
 	addTool(mcpServer, &mcp.Tool{
 		Name: "archive",
@@ -194,7 +207,8 @@ func newMCPServer(dbPath string) *mcp.Server {
 			"on their phone and every linked device. `chat` is a phone number in international format " +
 			"or a chat JID (v_chats.jid — the only way to address a group); it must be a chat in " +
 			"v_chats. Seen by nobody else and reversible, but it changes the user's chat list: archive " +
-			"only the chats the user asked for. Needs `whatskept live` running.",
+			"only the chats the user asked for. v_chats.archived reflects the change at once. A `warning` means it " +
+			"was made but not stored: do not repeat it. Needs `whatskept live` running.",
 	}, s.archive)
 	addTool(mcpServer, &mcp.Tool{
 		Name: "read",
@@ -203,7 +217,7 @@ func newMCPServer(dbPath string) *mcp.Server {
 			"are sent: senders see no blue ticks. `chat` is a phone number in international format or a " +
 			"chat JID (v_chats.jid — the only way to address a group); it must be a chat in v_chats. " +
 			"v_chats.unread reflects the change at once. " +
-			"Mark only the chats the user asked for. Needs `whatskept live` running.",
+			"Mark only the chats the user asked for. A `warning` means it was made but not stored: do not repeat it. Needs `whatskept live` running.",
 	}, s.read)
 	addTool(mcpServer, &mcp.Tool{
 		Name: "list",
@@ -213,7 +227,8 @@ func newMCPServer(dbPath string) *mcp.Server {
 			"user's own lists (v_lists.kind = 'custom') can be changed, not WhatsApp's built-in filters. " +
 			"`chat` is a phone number in international format or a chat JID; it must be a chat in v_chats. " +
 			"v_lists and v_list_chats reflect the change at once. Seen by nobody else, but it changes " +
-			"the user's lists: change only what the user asked for. Needs `whatskept live` running.",
+			"the user's lists: change only what the user asked for. Deleting a list leaves its chats untouched; " +
+			"confirm before deleting one that has chats. A `warning` means the change was made but not stored: do not repeat it. Needs `whatskept live` running.",
 	}, s.list)
 
 	return mcpServer
@@ -265,6 +280,7 @@ func existingTables(ctx context.Context, db *sql.DB, names []string) (map[string
 // --- get_schema ---------------------------------------------------------
 
 type schemaOut struct {
+	Guide  string `json:"guide" jsonschema:"how to query this database: views, media text, pitfalls — read it before writing SQL"`
 	Schema string `json:"schema" jsonschema:"the full DDL: CREATE TABLE / VIEW / VIRTUAL TABLE statements, semicolon-separated"`
 }
 
@@ -292,7 +308,7 @@ func (s *server) getSchema(ctx context.Context, _ *mcp.CallToolRequest, _ any) (
 		b.WriteString(ddl)
 		b.WriteString(";\n\n")
 	}
-	return nil, schemaOut{Schema: b.String()}, rows.Err()
+	return nil, schemaOut{Guide: schemaGuide, Schema: b.String()}, rows.Err()
 }
 
 // --- query --------------------------------------------------------------
@@ -408,7 +424,7 @@ type sendIn struct {
 	// Forward sends an existing message on, marked forwarded.
 	Forward string `json:"forward,omitempty" jsonschema:"optional: v_messages.stanza_id of a message (any chat) to forward to 'to' — instead of text"`
 	// VoiceFile sends audio, from a file or an https URL, as a voice note.
-	VoiceFile string `json:"voice_file,omitempty" jsonschema:"optional: public https URL that downloads the audio directly, or absolute path on the machine running whatskept, of an Ogg Opus file (mono, at most 16 MiB; other formats are refused) to send as a voice note — instead of text; reply_to may go with it"`
+	VoiceFile string `json:"voice_file,omitempty" jsonschema:"optional: an Ogg Opus file (mono, at most 16 MiB; other formats are refused) to send as a voice note — instead of text: its absolute path on the machine running whatskept, or a public https URL that downloads it directly. If whatskept runs on another machine and you have no URL, pass your local path: the error gives the upload steps"`
 }
 
 // send hands the message to the live process of the workspace the
@@ -420,9 +436,12 @@ func (s *server) send(ctx context.Context, _ *mcp.CallToolRequest, in sendIn) (*
 			return nil, live.Sent{}, errors.New("a voice note goes alone — leave text, forward and mentions empty (reply_to is fine)")
 		}
 		if !live.IsURL(in.VoiceFile) && !filepath.IsAbs(in.VoiceFile) {
-			return nil, live.Sent{}, errors.New("voice_file must be an https URL or an absolute path")
+			return nil, live.Sent{}, errors.New("voice_file must be an https URL or an absolute path. " + voiceUpload)
 		}
 		audio, err := live.ReadVoice(ctx, in.VoiceFile)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, live.Sent{}, fmt.Errorf("%w. %s", err, voiceUpload)
+		}
 		if err != nil {
 			return nil, live.Sent{}, err
 		}
