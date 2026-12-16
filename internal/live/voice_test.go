@@ -13,9 +13,10 @@ import (
 	"go.mau.fi/whatsmeow"
 )
 
-func (f *fakeWire) upload(ctx context.Context, data []byte) (whatsmeow.UploadResponse, error) {
+func (f *fakeWire) upload(ctx context.Context, data []byte, mt whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
 	f.uploads = append(f.uploads, data)
-	return fakeUpload(ctx, data)
+	f.uploadTypes = append(f.uploadTypes, mt)
+	return fakeUpload(ctx, data, mt)
 }
 
 // voiceFixture is a real 3-second mono Ogg Opus voice note.
@@ -97,7 +98,7 @@ func TestSendVoiceRejects(t *testing.T) {
 		{sendRequest{To: "+971500000001", Voice: audio, Text: "hi"}, "a voice note goes alone"},
 		{sendRequest{To: "+971500000001", Voice: audio, Forward: "X"}, "a voice note goes alone"},
 		{sendRequest{To: "+971500000001", Voice: audio, Mentions: []string{"+971500000002"}}, "a voice note goes alone"},
-		{sendRequest{To: "+971500000001", Voice: make([]byte, VoiceMaxBytes+1)}, "the audio is over 16 MiB"},
+		{sendRequest{To: "+971500000001", Voice: make([]byte, SendMaxBytes+1)}, "the audio is over 16 MiB"},
 		{sendRequest{To: "+971500000001", Voice: []byte("ID3 an mp3")}, "a voice note must be an Ogg Opus file, mono"},
 	} {
 		if _, err := post[sendReply](ctx, root, "send", c.req); err == nil || !strings.Contains(err.Error(), c.want) {

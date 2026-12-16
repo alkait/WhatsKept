@@ -432,9 +432,7 @@ func Run(ctx context.Context, root string) error {
 		w.quote,
 		w.forwardSource,
 		fetcher.fetch,
-		func(ctx context.Context, data []byte) (whatsmeow.UploadResponse, error) {
-			return client.Upload(ctx, data, whatsmeow.MediaAudio)
-		},
+		client.Upload,
 		func(v *events.Message, forwardOf int64, data []byte) error {
 			if id := client.Store.ID; id != nil {
 				v.Info.Sender = id.ToNonAD()

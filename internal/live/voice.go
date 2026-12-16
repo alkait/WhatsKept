@@ -10,55 +10,26 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"fmt"
-	"os"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 )
 
-// VoiceMaxBytes caps the audio file a send takes.
-const VoiceMaxBytes = 16 << 20
-
 const voiceMime = "audio/ogg; codecs=opus"
 
 // errVoiceFormat says what a voice note must be.
 var errVoiceFormat = errors.New("a voice note must be an Ogg Opus file, mono (.ogg / .opus) — convert the audio first")
 
-// uploadFunc encrypts and uploads a voice note's bytes to WhatsApp's
-// media servers.
-type uploadFunc func(ctx context.Context, data []byte) (whatsmeow.UploadResponse, error)
-
 // ReadVoice reads the audio to send as a voice note from a file or an
-// https URL, refusing one past the limit before reading it all, or one
-// that is not mono Ogg Opus.
+// https URL, refusing one that is not mono Ogg Opus.
 func ReadVoice(ctx context.Context, src string) ([]byte, error) {
-	if IsURL(src) {
-		return fetchVoice(ctx, voiceClient, src)
-	}
-	return readVoiceFile(src)
+	return readSource(ctx, src, checkVoice)
 }
 
-func readVoiceFile(path string) ([]byte, error) {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a file", path)
-	}
-	if fi.Size() > VoiceMaxBytes {
-		return nil, fmt.Errorf("%s is over %d MiB", path, VoiceMaxBytes>>20)
-	}
-	audio, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := voiceSeconds(audio); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return audio, nil
+func checkVoice(audio []byte) error {
+	_, err := voiceSeconds(audio)
+	return err
 }
 
 // voiceSeconds checks that audio is mono Ogg Opus and returns its

@@ -32,6 +32,13 @@ SQLite database, etc.) sits at the workspace root. Secrets come from
   a URL is downloaded first, from public addresses only;
   preparing the audio is the caller's job, anything else is refused —
   and queues it for transcription like a received one.
+  `whatskept send <chat> --media <file|https-url> [--caption <text>] [--gif] [--preview <image>]`
+  (plus `--reply-to` and `--mention`) sends a JPEG or PNG image or an
+  H.264 MP4, the same way: not converted (only a JPEG relying on EXIF
+  to be upright is turned), anything else refused.
+  Place and device metadata is stripped first; `--gif` plays a silent
+  MP4 as a GIF, which is what WhatsApp's GIFs are; `--preview` is the
+  still shown before a video is downloaded.
   `whatskept send <chat> --forward <stanza-id>` forwards a message from
   any chat instead — attachments by their stored download details, the
   phone re-uploading any the CDN has dropped. The hand-off is a

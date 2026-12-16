@@ -662,6 +662,55 @@ func TestVoiceSent(t *testing.T) {
 	}
 }
 
+// TestMediaSent sends an image, a video and a GIF to the tester with
+// `whatskept send --media`, through the running live, and checks the
+// tester receives each as what it is, and that each is recorded.
+func TestMediaSent(t *testing.T) {
+	cfg := loadConfig(t)
+	stanza, _ := sendText(t, cfg, "media-reply-me")
+	db := openWorkspaceDB(t, cfg)
+	pk := waitForRow(t, db, stanza)
+
+	var testerChat string
+	if err := db.QueryRow(`SELECT cs.ZCONTACTJID FROM ZWAMESSAGE m
+		JOIN ZWACHATSESSION cs ON cs.Z_PK = m.ZCHATSESSION WHERE m.Z_PK = ?`, pk).Scan(&testerChat); err != nil {
+		t.Fatal(err)
+	}
+	data, err := filepath.Abs("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := buildWhatskept(t)
+	for _, c := range []struct {
+		typ  int
+		want string
+		args []string
+	}{
+		{1, `image 128x128 caption="e2e"`, []string{"image.jpg"}},
+		{2, `video 320x180 seconds=2 gif=false caption="e2e"`, []string{"video.mp4", "--preview", filepath.Join(data, "image.jpg")}},
+		{11, `video 160x120 seconds=1 gif=true caption="e2e"`, []string{"gif.mp4", "--gif"}},
+	} {
+		args := append([]string{"send", testerChat, "--media", filepath.Join(data, c.args[0]), "--caption", "e2e", "--reply-to", stanza}, c.args[1:]...)
+		out := whatskept(t, cfg, bin, args...)
+		m := sentID.FindStringSubmatch(out)
+		if m == nil {
+			t.Fatalf("no stanza ID in send output: %s", out)
+		}
+		sent := waitForRow(t, db, m[1])
+		if got := tester(t, "await", m[1]); !strings.Contains(got, c.want) {
+			t.Errorf("tester received %q, want %s", strings.TrimSpace(got), c.want)
+		}
+		var typ int
+		var parent sql.NullInt64
+		if err := db.QueryRow(`SELECT ZMESSAGETYPE, ZPARENTMESSAGE FROM ZWAMESSAGE WHERE Z_PK = ?`, sent).Scan(&typ, &parent); err != nil {
+			t.Fatal(err)
+		}
+		if typ != c.typ || parent.Int64 != pk {
+			t.Errorf("row: type=%d parent=%v, want %d and %d", typ, parent, c.typ, pk)
+		}
+	}
+}
+
 // buildWhatskept builds the CLI from this checkout and returns its path.
 func buildWhatskept(t *testing.T) string {
 	t.Helper()

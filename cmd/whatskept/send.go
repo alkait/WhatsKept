@@ -12,14 +12,19 @@ import (
 )
 
 // sendOpts is one parsed send: text (with an optional reply and
-// mentions), a voice note (with an optional reply), or a forward.
+// mentions), a file (the same, the text being its caption), a voice note
+// (with an optional reply), or a forward.
 type sendOpts struct {
 	chat, text, replyTo, forward, voice string
+	media, preview                      string
+	gif                                 bool
 	mentions                            []string
 }
 
 // sendArgs parses send's arguments: <chat> --forward <stanza-id>;
-// <chat> --voice <file|url> optionally followed by one --reply-to; or
+// <chat> --voice <file|url> optionally followed by one --reply-to;
+// <chat> --media <file|url> optionally followed by --caption, --gif,
+// --preview, --reply-to and --mention; or
 // <chat> <text> followed by at most one --reply-to and any number of
 // --mention, each with a value.
 func sendArgs(args []string) (o sendOpts, ok bool) {
@@ -40,21 +45,35 @@ func sendArgs(args []string) (o sendOpts, ok bool) {
 			return
 		}
 		o.voice, rest = args[2], args[3:]
+	case "--media":
+		if len(args) < 3 || args[2] == "" {
+			return
+		}
+		o.media, rest = args[2], args[3:]
 	default:
 		o.text = args[1]
 	}
-	for ; len(rest) > 0; rest = rest[2:] {
+	for len(rest) > 0 {
+		if rest[0] == "--gif" && o.media != "" && !o.gif { // takes no value
+			o.gif, rest = true, rest[1:]
+			continue
+		}
 		if len(rest) < 2 || rest[1] == "" {
 			return
 		}
 		switch {
 		case rest[0] == "--reply-to" && o.replyTo == "":
 			o.replyTo = rest[1]
+		case rest[0] == "--caption" && o.media != "" && o.text == "":
+			o.text = rest[1]
+		case rest[0] == "--preview" && o.media != "" && o.preview == "":
+			o.preview = rest[1]
 		case rest[0] == "--mention" && o.voice == "":
 			o.mentions = append(o.mentions, rest[1])
 		default:
 			return
 		}
+		rest = rest[2:]
 	}
 	return o, true
 }
@@ -77,6 +96,15 @@ func runSend(o sendOpts) error {
 		var audio []byte
 		if audio, err = live.ReadVoice(ctx, o.voice); err == nil {
 			sent, err = live.SendVoice(ctx, root, o.chat, audio, o.replyTo)
+		}
+	case o.media != "":
+		m := live.Media{GIF: o.gif, Caption: o.text, ReplyTo: o.replyTo, Mentions: o.mentions}
+		m.File, err = live.ReadMedia(ctx, o.media)
+		if err == nil && o.preview != "" {
+			m.Preview, err = live.ReadMedia(ctx, o.preview)
+		}
+		if err == nil {
+			sent, err = live.SendMedia(ctx, root, o.chat, m)
 		}
 	default:
 		sent, err = live.Send(ctx, root, o.chat, o.text, o.replyTo, o.mentions...)

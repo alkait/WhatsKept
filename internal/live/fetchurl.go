@@ -1,6 +1,6 @@
 package live
 
-// Downloading a voice note. The URL may come from a remote MCP client,
+// Downloading a file to send. The URL may come from a remote MCP client,
 // so it must not become a way to reach this machine's own network: only
 // https, and only public addresses, checked on every connection — after
 // DNS, and again on each redirect.
@@ -19,13 +19,13 @@ import (
 	"time"
 )
 
-const voiceFetchTimeout = 60 * time.Second
+const urlFetchTimeout = 60 * time.Second
 
-var errVoiceHTTPS = errors.New("a voice note URL must be https")
+var errNotHTTPS = errors.New("the URL must be https")
 
-// voiceClient never goes through a proxy, which would hide the address
+// urlClient never goes through a proxy, which would hide the address
 // really being reached.
-var voiceClient = &http.Client{
+var urlClient = &http.Client{
 	Transport: &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: 15 * time.Second, Control: publicOnly}).DialContext,
 		TLSHandshakeTimeout: 15 * time.Second,
@@ -33,7 +33,7 @@ var voiceClient = &http.Client{
 	},
 	CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if r.URL.Scheme != "https" {
-			return errVoiceHTTPS
+			return errNotHTTPS
 		}
 		if len(via) >= 10 {
 			return errors.New("too many redirects")
@@ -71,22 +71,23 @@ func publicAddr(a netip.Addr) bool {
 	return a.IsGlobalUnicast() && !a.IsPrivate() && !sharedNet.Contains(a)
 }
 
-// fetchVoice downloads a voice note into memory. Errors name the URL
-// without its query string, which may carry a signature.
-func fetchVoice(ctx context.Context, client *http.Client, raw string) ([]byte, error) {
+// fetchURL downloads a file to send into memory, refusing one past the
+// limit or one check refuses. Errors name the URL without its query
+// string, which may carry a signature.
+func fetchURL(ctx context.Context, client *http.Client, raw string, check func([]byte) error) ([]byte, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
-		return nil, errors.New("the voice note URL is not valid")
+		return nil, errors.New("the URL is not valid")
 	}
 	if u.Scheme != "https" {
-		return nil, errVoiceHTTPS
+		return nil, errNotHTTPS
 	}
 	name := "https://" + u.Host + u.EscapedPath()
-	ctx, cancel := context.WithTimeout(ctx, voiceFetchTimeout)
+	ctx, cancel := context.WithTimeout(ctx, urlFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, errors.New("the voice note URL is not valid")
+		return nil, errors.New("the URL is not valid")
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -101,15 +102,15 @@ func fetchVoice(ctx context.Context, client *http.Client, raw string) ([]byte, e
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("download %s: HTTP %d", name, resp.StatusCode)
 	}
-	audio, err := io.ReadAll(io.LimitReader(resp.Body, VoiceMaxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, SendMaxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("download %s: %w", name, err)
 	}
-	if len(audio) > VoiceMaxBytes {
-		return nil, fmt.Errorf("%s is over %d MiB", name, VoiceMaxBytes>>20)
+	if len(data) > SendMaxBytes {
+		return nil, fmt.Errorf("%s is over %d MiB", name, SendMaxBytes>>20)
 	}
-	if _, err := voiceSeconds(audio); err != nil {
+	if err := check(data); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	return audio, nil
+	return data, nil
 }

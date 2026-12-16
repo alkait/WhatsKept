@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -692,6 +693,60 @@ func TestCLISendVoice(t *testing.T) {
 	code, stdout, stderr = run(t, dir, "send", "+971500000001", "--voice", "missing.ogg")
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "no such file") {
 		t.Errorf("exit %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
+func TestCLISendMedia(t *testing.T) {
+	dir := sendWorkspace(t)
+	data, err := filepath.Abs(filepath.Join("..", "..", "e2e-test", "testdata"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "send", "+971500000001", "pictures coming")
+	db, err := sql.Open("sqlite", filepath.Join(dir, backup.ChatStorageName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for i, c := range []struct {
+		typ  int
+		args []string
+	}{
+		{1, []string{"image.jpg", "--caption", "the view @971500000001", "--mention", "+971500000001"}},
+		{2, []string{"video.mp4", "--preview", filepath.Join(data, "image.jpg"), "--reply-to", "FAKE1"}},
+		{11, []string{"gif.mp4", "--gif", "--reply-to", "FAKE1"}},
+		{11, []string{"gif.mp4", "--caption", "ha", "--gif"}},
+	} {
+		args := append([]string{"send", "+971500000001", "--media", filepath.Join(data, c.args[0])}, c.args[1:]...)
+		id := fmt.Sprintf("FAKE%d", i+2)
+		code, stdout, stderr := run(t, dir, args...)
+		if code != 0 || !strings.HasPrefix(stdout, "sent id="+id+" chat=971500000001@s.whatsapp.net ") || stderr != "" {
+			t.Fatalf("%v: exit %d, stdout = %q, stderr = %q", c.args, code, stdout, stderr)
+		}
+		var typ int
+		if err := db.QueryRow(`SELECT ZMESSAGETYPE FROM ZWAMESSAGE WHERE ZSTANZAID = ?`, id).Scan(&typ); err != nil || typ != c.typ {
+			t.Errorf("%v: type=%d, %v", c.args, typ, err)
+		}
+	}
+
+	for _, c := range []struct {
+		code int
+		want string
+		args []string
+	}{
+		{1, "voice.opus: not a JPEG or PNG image", []string{"--media", filepath.Join(data, "voice.opus")}},
+		{1, "a GIF has no sound", []string{"--media", filepath.Join(data, "video.mp4"), "--gif"}},
+		{1, "no such file", []string{"--media", "missing.jpg"}},
+		{2, "send requires", []string{"--media"}},
+		{2, "send requires", []string{"--media", "a.jpg", "--caption"}},
+		{2, "send requires", []string{"--media", "a.mp4", "--gif", "--gif"}},
+		{2, "send requires", []string{"hello", "--gif"}},
+		{2, "send requires", []string{"hello", "--caption", "x"}},
+	} {
+		code, stdout, stderr := run(t, dir, append([]string{"send", "+971500000001"}, c.args...)...)
+		if code != c.code || stdout != "" || !strings.Contains(stderr, c.want) {
+			t.Errorf("%v: exit %d, stdout = %q, stderr = %q", c.args, code, stdout, stderr)
+		}
 	}
 }
 

@@ -497,6 +497,16 @@ func TestSend(t *testing.T) {
 	if sent.Warning != "" || len(out.Rows) != 1 || out.Rows[0][1] != float64(1) {
 		t.Errorf("voice: warning %q, rows = %v", sent.Warning, out.Rows)
 	}
+	// A video shows as one, with its caption searchable.
+	gif := filepath.Join(filepath.Dir(voice), "gif.mp4")
+	if res := call(t, sess, "send", map[string]any{"to": "+971501111111", "media_file": gif, "gif": true, "text": "zebra dance",
+		"preview_file": filepath.Join(filepath.Dir(voice), "image.jpg"), "reply_to": "s1"}, &sent); res.IsError {
+		t.Fatalf("gif: %s", errText(res))
+	}
+	call(t, sess, "query", map[string]any{"sql": "SELECT message_type_name, reply_to_id FROM v_messages WHERE stanza_id = '" + sent.ID + "'"}, &out)
+	if sent.Warning != "" || len(out.Rows) != 1 || out.Rows[0][0] != "gif" || out.Rows[0][1] != float64(1) {
+		t.Errorf("gif: warning %q, rows = %v", sent.Warning, out.Rows)
+	}
 	for _, c := range []struct {
 		args map[string]any
 		want string
@@ -509,6 +519,13 @@ func TestSend(t *testing.T) {
 		{map[string]any{"to": "+971501111111", "voice_file": filepath.Dir(voice)}, "is not a file"},
 		{map[string]any{"to": "+971501111111", "voice_file": voice + ".missing"}, "no such file"},
 		{map[string]any{"to": "+971501111111", "voice_file": voice + ".missing"}, "offer these two options"},
+		{map[string]any{"to": "+971501111111", "media_file": voice + ".missing"}, "offer these two options"},
+		{map[string]any{"to": "+971501111111", "media_file": "a.jpg"}, "media_file must be an https URL or an absolute path"},
+		{map[string]any{"to": "+971501111111", "media_file": voice}, "not a JPEG or PNG image, or an MP4 video"},
+		{map[string]any{"to": "+971501111111", "media_file": gif, "voice_file": voice}, "a voice note goes alone"},
+		{map[string]any{"to": "+971501111111", "media_file": gif, "forward": "s1"}, "not both"},
+		{map[string]any{"to": "+971501111111", "text": "hi", "gif": true}, "go with media_file"},
+		{map[string]any{"to": "+971501111111", "media_file": gif, "preview_file": gif + ".missing"}, "offer these two options"},
 	} {
 		if res := call(t, sess, "send", c.args, nil); !res.IsError || !strings.Contains(errText(res), c.want) {
 			t.Errorf("%v: want %q, got %q", c.args, c.want, errText(res))

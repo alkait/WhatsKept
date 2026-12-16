@@ -268,6 +268,12 @@ func runAwait(ctx context.Context, id string) error {
 		if a := v.Message.GetAudioMessage(); a != nil {
 			line += fmt.Sprintf(" audio ptt=%v seconds=%d", a.GetPTT(), a.GetSeconds())
 		}
+		if i := v.Message.GetImageMessage(); i != nil {
+			line += fmt.Sprintf(" image %dx%d caption=%q", i.GetWidth(), i.GetHeight(), i.GetCaption())
+		}
+		if d := v.Message.GetVideoMessage(); d != nil {
+			line += fmt.Sprintf(" video %dx%d seconds=%d gif=%v caption=%q", d.GetWidth(), d.GetHeight(), d.GetSeconds(), d.GetGifPlayback(), d.GetCaption())
+		}
 		fmt.Println(line)
 		return nil
 	case <-time.After(60 * time.Second):

@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func TestFetchVoice(t *testing.T) {
+func TestFetchURL(t *testing.T) {
 	audio := voiceFixture(t)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/note", func(w http.ResponseWriter, r *http.Request) {
@@ -30,7 +30,7 @@ func TestFetchVoice(t *testing.T) {
 	mux.HandleFunc("/page", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("<html>a share page</html>")) })
 	// Flushed in pieces, so no Content-Length announces the size.
 	mux.HandleFunc("/big", func(w http.ResponseWriter, r *http.Request) {
-		for range VoiceMaxBytes>>20 + 1 {
+		for range SendMaxBytes>>20 + 1 {
 			w.Write(make([]byte, 1<<20))
 			w.(http.Flusher).Flush()
 		}
@@ -41,10 +41,10 @@ func TestFetchVoice(t *testing.T) {
 	// The real client's redirect rule, with a transport that trusts the
 	// test server and may reach loopback.
 	client := srv.Client()
-	client.CheckRedirect = voiceClient.CheckRedirect
+	client.CheckRedirect = urlClient.CheckRedirect
 
 	for _, path := range []string{"/note?sig=SECRET", "/moved"} {
-		got, err := fetchVoice(context.Background(), client, srv.URL+path)
+		got, err := fetchURL(context.Background(), client, srv.URL+path, checkVoice)
 		if err != nil || !bytes.Equal(got, audio) {
 			t.Errorf("%s: %d bytes, %v", path, len(got), err)
 		}
@@ -66,7 +66,7 @@ func TestFetchVoice(t *testing.T) {
 			ctx, cancel = context.WithTimeout(ctx, 200*time.Millisecond)
 			defer cancel()
 		}
-		_, err := fetchVoice(ctx, client, c.url)
+		_, err := fetchURL(ctx, client, c.url, checkVoice)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.url, err, c.want)
 		} else if strings.Contains(err.Error(), "SECRET") {

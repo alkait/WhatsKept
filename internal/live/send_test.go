@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"io"
 	"os"
@@ -49,8 +50,9 @@ type fakeWire struct {
 
 	memberReads int // group member lookups
 
-	// upload remembers the voice notes it uploaded.
-	uploads [][]byte
+	// upload remembers the files it uploaded, and as what.
+	uploads     [][]byte
+	uploadTypes []whatsmeow.MediaType
 }
 
 // listOps is the endpoint's list operations over w, with this wire

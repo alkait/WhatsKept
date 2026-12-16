@@ -36,8 +36,8 @@ import (
 // What the agent is told sits where it needs it: instructions.md holds
 // only the rules for every conversation, because some clients cut it
 // short; get_schema returns schema_guide.md; each tool's description
-// covers that tool; and a voice note whatskept cannot find gets
-// voice_upload.md.
+// covers that tool; and a file to send that whatskept cannot find gets
+// upload.md.
 //
 //go:embed instructions.md
 var instructions string
@@ -45,8 +45,8 @@ var instructions string
 //go:embed schema_guide.md
 var schemaGuide string
 
-//go:embed voice_upload.md
-var voiceUpload string
+//go:embed upload.md
+var uploadSteps string
 
 const (
 	queryTimeout  = 15 * time.Second
@@ -189,12 +189,14 @@ func newMCPServer(dbPath string) *mcp.Server {
 	}, s.search)
 	addTool(mcpServer, &mcp.Tool{
 		Name: "send",
-		Description: "Send a WhatsApp text message or voice note from the user's own account, or forward a message. " +
+		Description: "Send a WhatsApp text, image, video, GIF or voice note from the user's own account, or forward a message. " +
 			"Irreversible and seen by real people: send only what the user explicitly asked for, to the chat they " +
 			"named; ask if the wording or recipient is ambiguous. `to` is a phone number in international format " +
 			"or a chat JID (v_chats.jid — the only way to address a group). Give exactly one of: `text`, optionally " +
 			"with `reply_to` (the message must be in that chat and not deleted) and `mentions` (WhatsApp shows each " +
-			"name where the text has @<number>, and notifies them); `forward`, alone — text, link, image, video, " +
+			"name where the text has @<number>, and notifies them); `media_file` — a JPEG or PNG image or an MP4 " +
+			"video, shown in the chat as such, with `text` as its caption and the same options (place and device " +
+			"metadata is removed); `forward`, alone — text, link, image, video, " +
 			"GIF, sticker, voice note or document, from any chat, only when the user named both the message and the " +
 			"destination (an expired attachment takes a few seconds more); or `voice_file`, optionally with `reply_to` — " +
 			"played in the chat like a note recorded in the app, and sent as it is, so convert other audio first. " +
@@ -425,27 +427,45 @@ type sendIn struct {
 	Forward string `json:"forward,omitempty" jsonschema:"optional: v_messages.stanza_id of a message (any chat) to forward to 'to' — instead of text"`
 	// VoiceFile sends audio, from a file or an https URL, as a voice note.
 	VoiceFile string `json:"voice_file,omitempty" jsonschema:"optional: an Ogg Opus file (mono, at most 16 MiB; other formats are refused) to send as a voice note — instead of text: its absolute path on the machine running whatskept, or a public https URL that downloads it directly. If whatskept runs on another machine and you have no URL, pass your local path: the error gives the upload steps"`
+	// MediaFile sends an image or video, Text being its caption.
+	MediaFile   string `json:"media_file,omitempty" jsonschema:"optional: an image (JPEG or PNG) or video (MP4: H.264 8-bit 4:2:0 + AAC) of at most 16 MiB to send, with text as its caption; other formats are refused. Its absolute path on the machine running whatskept, or a public https URL that downloads it directly. If whatskept runs on another machine and you have no URL, pass your local path: the error gives the upload steps"`
+	GIF         bool   `json:"gif,omitempty" jsonschema:"optional, with media_file: play the MP4 as a looping GIF. It must have no audio track; convert a .gif file to such an MP4 first"`
+	PreviewFile string `json:"preview_file,omitempty" jsonschema:"optional, with a video media_file: a JPEG or PNG frame of it, by path or URL as above, shown in the chat until the video is downloaded. Recommended: without it the preview is blank"`
 }
 
 // send hands the message to the live process of the workspace the
 // database sits in; live owns the WhatsApp connection.
 func (s *server) send(ctx context.Context, _ *mcp.CallToolRequest, in sendIn) (*mcp.CallToolResult, live.Sent, error) {
 	root := filepath.Dir(s.dbPath)
+	if in.MediaFile == "" && (in.GIF || in.PreviewFile != "") {
+		return nil, live.Sent{}, errors.New("gif and preview_file go with media_file")
+	}
 	if in.VoiceFile != "" {
-		if in.Text != "" || in.Forward != "" || len(in.Mentions) > 0 {
-			return nil, live.Sent{}, errors.New("a voice note goes alone — leave text, forward and mentions empty (reply_to is fine)")
+		if in.Text != "" || in.Forward != "" || in.MediaFile != "" || len(in.Mentions) > 0 {
+			return nil, live.Sent{}, errors.New("a voice note goes alone — leave text, media_file, forward and mentions empty (reply_to is fine)")
 		}
-		if !live.IsURL(in.VoiceFile) && !filepath.IsAbs(in.VoiceFile) {
-			return nil, live.Sent{}, errors.New("voice_file must be an https URL or an absolute path. " + voiceUpload)
-		}
-		audio, err := live.ReadVoice(ctx, in.VoiceFile)
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, live.Sent{}, fmt.Errorf("%w. %s", err, voiceUpload)
-		}
+		audio, err := readFile(ctx, "voice_file", in.VoiceFile, live.ReadVoice)
 		if err != nil {
 			return nil, live.Sent{}, err
 		}
 		sent, err := live.SendVoice(ctx, root, in.To, audio, in.ReplyTo)
+		return nil, sent, err
+	}
+	if in.MediaFile != "" {
+		if in.Forward != "" {
+			return nil, live.Sent{}, errors.New("send a file or forward a message, not both")
+		}
+		m := live.Media{GIF: in.GIF, Caption: in.Text, ReplyTo: in.ReplyTo, Mentions: in.Mentions}
+		var err error
+		if m.File, err = readFile(ctx, "media_file", in.MediaFile, live.ReadMedia); err != nil {
+			return nil, live.Sent{}, err
+		}
+		if in.PreviewFile != "" {
+			if m.Preview, err = readFile(ctx, "preview_file", in.PreviewFile, live.ReadMedia); err != nil {
+				return nil, live.Sent{}, err
+			}
+		}
+		sent, err := live.SendMedia(ctx, root, in.To, m)
 		return nil, sent, err
 	}
 	if in.Forward == "" {
@@ -457,6 +477,19 @@ func (s *server) send(ctx context.Context, _ *mcp.CallToolRequest, in sendIn) (*
 	}
 	sent, err := live.Forward(ctx, root, in.To, in.Forward)
 	return nil, sent, err
+}
+
+// readFile reads a file argument. One that isn't here is likely on the
+// agent's own machine, so the error says how to get it across.
+func readFile(ctx context.Context, arg, src string, read func(context.Context, string) ([]byte, error)) ([]byte, error) {
+	if !live.IsURL(src) && !filepath.IsAbs(src) {
+		return nil, fmt.Errorf("%s must be an https URL or an absolute path. %s", arg, uploadSteps)
+	}
+	data, err := read(ctx, src)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w. %s", err, uploadSteps)
+	}
+	return data, err
 }
 
 // --- archive ------------------------------------------------------------
