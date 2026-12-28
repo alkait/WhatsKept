@@ -45,9 +45,6 @@ var instructions string
 //go:embed schema_guide.md
 var schemaGuide string
 
-//go:embed upload.md
-var uploadSteps string
-
 const (
 	queryTimeout  = 15 * time.Second
 	defaultRowCap = 200
@@ -62,6 +59,8 @@ type server struct {
 	// dbPath is re-checked on every open so the file may be replaced
 	// by a re-import while the server runs.
 	dbPath string
+	// oauth signs upload addresses; nil over stdio, which has none.
+	oauth *oauth
 }
 
 // Serve runs the MCP server over streamable HTTP on addr until ctx is
@@ -89,12 +88,13 @@ func Serve(ctx context.Context, dbPath, addr, token string) error {
 
 	httpServer := &http.Server{
 		Addr:    addr,
-		Handler: newHandler(newMCPServer(dbPath), token, time.Now),
+		Handler: newHandler(dbPath, token, time.Now),
 		// No WriteTimeout: streamable HTTP holds SSE streams open.
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	go watchReleases(ctx)
+	go live.SweepUploads(ctx, filepath.Dir(dbPath))
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpServer.ListenAndServe() }()
 	// The token is never printed — logs are not a place for secrets.
@@ -128,7 +128,8 @@ func ServeStdio(ctx context.Context, dbPath string) error {
 	fmt.Fprintf(os.Stderr, "Database:      %s\n", dbState)
 	fmt.Fprintf(os.Stderr, "Version:       %s\n", Version)
 	go watchReleases(ctx)
-	return newMCPServer(dbPath).Run(ctx, &mcp.StdioTransport{})
+	go live.SweepUploads(ctx, filepath.Dir(dbPath))
+	return newMCPServer(dbPath, nil).Run(ctx, &mcp.StdioTransport{})
 }
 
 // TokenEnv is where Serve's callers read the auth token from.
@@ -141,7 +142,9 @@ const minTokenLen = 32
 // newHandler routes the MCP endpoint at /mcp behind the bearer token
 // or an OAuth access token (oauth.go) — the Authorization header is the
 // sole credential, so the URL itself is not a secret.
-func newHandler(mcpServer *mcp.Server, token string, now func() time.Time) http.Handler {
+func newHandler(dbPath, token string, now func() time.Time) http.Handler {
+	o := newOAuth(token, now)
+	mcpServer := newMCPServer(dbPath, o)
 	// The SDK's DNS-rebinding protection 403s requests that arrive on a
 	// localhost address with a non-localhost Host header — which is
 	// exactly how every tunnel (cloudflared, ssh -R) delivers traffic.
@@ -154,13 +157,14 @@ func newHandler(mcpServer *mcp.Server, token string, now func() time.Time) http.
 		func(*http.Request) *mcp.Server { return mcpServer },
 		&mcp.StreamableHTTPOptions{DisableLocalhostProtection: true, Stateless: true},
 	)
-	return newOAuth(token, now).routes(handler)
+	return o.routes(handler, filepath.Dir(dbPath))
 }
 
 // newMCPServer builds the server with its tools registered —
-// split from Serve so tests can run it over an in-memory transport.
-func newMCPServer(dbPath string) *mcp.Server {
-	s := &server{dbPath: dbPath}
+// split from Serve so tests can run it over an in-memory transport. o
+// is nil when there is no HTTP to upload over.
+func newMCPServer(dbPath string, o *oauth) *mcp.Server {
+	s := &server{dbPath: dbPath, oauth: o}
 
 	mcpServer := mcp.NewServer(
 		&mcp.Implementation{Name: "whatskept", Title: "WhatsKept", Version: Version},
@@ -201,7 +205,8 @@ func newMCPServer(dbPath string) *mcp.Server {
 			"destination (an expired attachment takes a few seconds more); or `voice_file`, optionally with `reply_to` — " +
 			"played in the chat like a note recorded in the app, and sent as it is, so convert other audio first. " +
 			"The sent message is in the history at once. A `warning` means it was sent but not stored: do not " +
-			"resend. Needs `whatskept live` running.",
+			"resend. If a call ends without an answer, the message may still go out: query the chat before " +
+			"sending it again. Needs `whatskept live` running.",
 	}, s.send)
 	addTool(mcpServer, &mcp.Tool{
 		Name: "archive",
@@ -426,16 +431,16 @@ type sendIn struct {
 	// Forward sends an existing message on, marked forwarded.
 	Forward string `json:"forward,omitempty" jsonschema:"optional: v_messages.stanza_id of a message (any chat) to forward to 'to' — instead of text"`
 	// VoiceFile sends audio, from a file or an https URL, as a voice note.
-	VoiceFile string `json:"voice_file,omitempty" jsonschema:"optional: an Ogg Opus file (mono, at most 16 MiB; other formats are refused) to send as a voice note — instead of text: its absolute path on the machine running whatskept, or a public https URL that downloads it directly. If whatskept runs on another machine and you have no URL, pass your local path: the error gives the upload steps"`
+	VoiceFile string `json:"voice_file,omitempty" jsonschema:"optional: an Ogg Opus file (mono, at most 16 MiB; other formats are refused) to send as a voice note — instead of text: its absolute path on the machine running whatskept, or a public https URL that downloads it directly. If whatskept runs on another machine, pass your local path anyway: the error gives a command that uploads it"`
 	// MediaFile sends an image or video, Text being its caption.
-	MediaFile   string `json:"media_file,omitempty" jsonschema:"optional: an image (JPEG or PNG) or video (MP4: H.264 8-bit 4:2:0 + AAC) of at most 16 MiB to send, with text as its caption; other formats are refused. Its absolute path on the machine running whatskept, or a public https URL that downloads it directly. If whatskept runs on another machine and you have no URL, pass your local path: the error gives the upload steps"`
-	GIF         bool   `json:"gif,omitempty" jsonschema:"optional, with media_file: play the MP4 as a looping GIF. It must have no audio track; convert a .gif file to such an MP4 first"`
-	PreviewFile string `json:"preview_file,omitempty" jsonschema:"optional, with a video media_file: a JPEG or PNG frame of it, by path or URL as above, shown in the chat until the video is downloaded. Recommended: without it the preview is blank"`
+	MediaFile   string `json:"media_file,omitempty" jsonschema:"optional: an image (JPEG or PNG, at most 16 MiB) or video (MP4: H.264 8-bit 4:2:0 + AAC, at most 90 MiB) to send, with text as its caption; other formats are refused. Its absolute path on the machine running whatskept, or a public https URL that downloads it directly. If whatskept runs on another machine, pass your local path anyway: the error gives a command that uploads it"`
+	GIF         bool   `json:"gif,omitempty" jsonschema:"optional, with media_file: play the MP4 as a looping GIF. It must have no audio track and be at most 16 MiB; convert a .gif file to such an MP4 first"`
+	PreviewFile string `json:"preview_file,omitempty" jsonschema:"optional, with a video media_file: a JPEG or PNG frame of it, given as above, shown in the chat until the video is downloaded. Recommended: without it the preview is blank"`
 }
 
 // send hands the message to the live process of the workspace the
 // database sits in; live owns the WhatsApp connection.
-func (s *server) send(ctx context.Context, _ *mcp.CallToolRequest, in sendIn) (*mcp.CallToolResult, live.Sent, error) {
+func (s *server) send(ctx context.Context, req *mcp.CallToolRequest, in sendIn) (*mcp.CallToolResult, live.Sent, error) {
 	root := filepath.Dir(s.dbPath)
 	if in.MediaFile == "" && (in.GIF || in.PreviewFile != "") {
 		return nil, live.Sent{}, errors.New("gif and preview_file go with media_file")
@@ -444,10 +449,11 @@ func (s *server) send(ctx context.Context, _ *mcp.CallToolRequest, in sendIn) (*
 		if in.Text != "" || in.Forward != "" || in.MediaFile != "" || len(in.Mentions) > 0 {
 			return nil, live.Sent{}, errors.New("a voice note goes alone — leave text, media_file, forward and mentions empty (reply_to is fine)")
 		}
-		audio, err := readFile(ctx, "voice_file", in.VoiceFile, live.ReadVoice)
+		audio, done, err := s.takeFile(ctx, req, "voice_file", in.VoiceFile, live.TakeVoice)
 		if err != nil {
 			return nil, live.Sent{}, err
 		}
+		defer done()
 		sent, err := live.SendVoice(ctx, root, in.To, audio, in.ReplyTo)
 		return nil, sent, err
 	}
@@ -456,14 +462,19 @@ func (s *server) send(ctx context.Context, _ *mcp.CallToolRequest, in sendIn) (*
 			return nil, live.Sent{}, errors.New("send a file or forward a message, not both")
 		}
 		m := live.Media{GIF: in.GIF, Caption: in.Text, ReplyTo: in.ReplyTo, Mentions: in.Mentions}
-		var err error
-		if m.File, err = readFile(ctx, "media_file", in.MediaFile, live.ReadMedia); err != nil {
+		file, done, err := s.takeFile(ctx, req, "media_file", in.MediaFile, live.TakeMedia)
+		if err != nil {
 			return nil, live.Sent{}, err
 		}
+		defer done()
+		m.File = file
 		if in.PreviewFile != "" {
-			if m.Preview, err = readFile(ctx, "preview_file", in.PreviewFile, live.ReadMedia); err != nil {
+			preview, done, err := s.takeFile(ctx, req, "preview_file", in.PreviewFile, live.TakeMedia)
+			if err != nil {
 				return nil, live.Sent{}, err
 			}
+			defer done()
+			m.Preview = preview
 		}
 		sent, err := live.SendMedia(ctx, root, in.To, m)
 		return nil, sent, err
@@ -479,17 +490,24 @@ func (s *server) send(ctx context.Context, _ *mcp.CallToolRequest, in sendIn) (*
 	return nil, sent, err
 }
 
-// readFile reads a file argument. One that isn't here is likely on the
-// agent's own machine, so the error says how to get it across.
-func readFile(ctx context.Context, arg, src string, read func(context.Context, string) ([]byte, error)) ([]byte, error) {
+// takeFile takes in a file argument and returns its name among the
+// uploads. One that isn't here is likely on the agent's own machine, so
+// the error says how to get it across. done drops the copy made here; a
+// file the agent uploaded stays for a retry until live has sent it.
+func (s *server) takeFile(ctx context.Context, req *mcp.CallToolRequest, arg, src string,
+	take func(ctx context.Context, root, src string) (string, error)) (name string, done func(), err error) {
+	if id, ok := strings.CutPrefix(src, uploadPrefix); ok {
+		return id, func() {}, nil
+	}
 	if !live.IsURL(src) && !filepath.IsAbs(src) {
-		return nil, fmt.Errorf("%s must be an https URL or an absolute path. %s", arg, uploadSteps)
+		return "", nil, fmt.Errorf("%s must be an absolute path, an https URL or an upload. %s", arg, s.uploadHelp(req, arg, src))
 	}
-	data, err := read(ctx, src)
+	root := filepath.Dir(s.dbPath)
+	name, err = take(ctx, root, src)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w. %s", err, uploadSteps)
+		return "", nil, fmt.Errorf("%w. %s", err, s.uploadHelp(req, arg, src))
 	}
-	return data, err
+	return name, func() { live.Drop(root, name) }, err
 }
 
 // --- archive ------------------------------------------------------------

@@ -16,6 +16,7 @@ package live
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"whatskept/internal/backup"
+	"whatskept/internal/chatdb"
 	"whatskept/internal/enrich"
 )
 
@@ -57,7 +59,7 @@ func startEnricher(ctx context.Context, root, dbPath string) (*enricher, error) 
 		return nil, fmt.Errorf("enrichment key check: %w", err)
 	}
 
-	db, err := openRW(dbPath)
+	db, err := chatdb.Open(dbPath)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +123,7 @@ func (e *enricher) loop(ctx context.Context) {
 func (e *enricher) pending(db *sql.DB) ([]enrich.QueueItem, int, error) {
 	if db == nil {
 		var err error
-		if db, err = openRW(e.dbPath); err != nil {
+		if db, err = chatdb.Open(e.dbPath); err != nil {
 			return nil, 0, err
 		}
 		defer db.Close()
@@ -162,7 +164,7 @@ func (e *enricher) pending(db *sql.DB) ([]enrich.QueueItem, int, error) {
 // sweep drains everything currently pending, serially — this is the
 // trickle path; volume lives in `whatskept enrich`.
 func (e *enricher) sweep(ctx context.Context) {
-	db, err := openRW(e.dbPath)
+	db, err := chatdb.Open(e.dbPath)
 	if err != nil {
 		logf("enrichment sweep: %v", err)
 		return
@@ -187,15 +189,23 @@ func (e *enricher) sweep(ctx context.Context) {
 		e.mu.Lock()
 		e.costUSD += out.CostUSD
 		e.mu.Unlock()
-		switch {
-		case out.Err == nil:
-			if err := out.Write(db); err != nil {
+		if out.Err == nil {
+			err := out.Write(ctx, db)
+			if errors.Is(err, enrich.ErrGone) {
+				out.Err = err
+			} else if err != nil {
 				logf("enrich %s %d: db write failed (kept in queue): %v", it.Kind, it.Rowid, err)
 				al.Line("%s %d transient db write failed: %v (still queued)", it.Kind, it.Rowid, err)
 				continue
 			}
+		}
+		switch {
+		case errors.Is(out.Err, enrich.ErrGone):
 			_ = os.Remove(it.Path)
-			if err := refreshFTSRow(db, it.Rowid); err != nil {
+			al.Line("%s %d orphaned (%v)", it.Kind, it.Rowid, out.Err)
+		case out.Err == nil:
+			_ = os.Remove(it.Path)
+			if err := chatdb.Write(ctx, db, func(tx *sql.Tx) error { return refreshFTSRow(tx, it.Rowid) }); err != nil {
 				logf("enrich %s %d: fts refresh failed: %v", it.Kind, it.Rowid, err)
 			}
 			al.Line("%s %d enriched (live) cost_usd=%.4f", it.Kind, it.Rowid, out.CostUSD)
@@ -264,12 +274,8 @@ func queueSize(root string) int {
 
 // refreshFTSRow rewrites one message's FTS entry as the concatenation
 // of every text surface that now exists for it — the same surfaces the
-// full rebuild in the views package folds in. db is a connection or a
-// transaction.
-func refreshFTSRow(db interface {
-	QueryRow(string, ...any) *sql.Row
-	Exec(string, ...any) (sql.Result, error)
-}, pk int64) error {
+// full rebuild in the views package folds in.
+func refreshFTSRow(db *sql.Tx, pk int64) error {
 	var parts []string
 	add := func(s sql.NullString) {
 		if s.Valid && s.String != "" {
@@ -277,7 +283,12 @@ func refreshFTSRow(db interface {
 		}
 	}
 	var text sql.NullString
-	if err := db.QueryRow(`SELECT ZTEXT FROM ZWAMESSAGE WHERE Z_PK = ?`, pk).Scan(&text); err != nil {
+	var msgType sql.NullInt64
+	if err := db.QueryRow(`SELECT ZTEXT, ZMESSAGETYPE FROM ZWAMESSAGE WHERE Z_PK = ?`, pk).Scan(&text, &msgType); err != nil {
+		return err
+	}
+	if msgType.Int64 == 14 { // deleted: nothing of it is searchable
+		_, err := db.Exec(`DELETE FROM messages_fts WHERE rowid = ?`, pk)
 		return err
 	}
 	add(text)

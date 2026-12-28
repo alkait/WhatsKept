@@ -20,6 +20,7 @@ already knows.
 ./.whatskept/settings.json   # portable workspace configuration (see below)
 ./.whatskept/session.db      # WhatsApp companion-device session (once `live` has linked)
 ./.whatskept/live.json       # live's send/archive/read/list endpoint + token (only while `live` runs; a secret)
+./.whatskept/uploads/        # private copies of files being sent; cleaned up by itself
 ./AGENTS.md                  # this guide (the source of truth)
 ./CLAUDE.md                  # one-line stub importing AGENTS.md
 ./MEMORY.md                  # your own notes across sessions (see below; may not exist yet)
@@ -304,6 +305,10 @@ phone of the SAME account this workspace is bound to (any other
 account is refused). The session persists in `.whatskept/session.db`;
 later runs reconnect without a QR. Run it in the background: it logs
 every message it writes and a 15-minute heartbeat with queue counts.
+A `NOT STORED` line names a message the database would not take; live
+tries it again every minute, logs `stored late` once it is in, and
+until then lists it in each heartbeat. If one stays there, tell the
+user which message it is — it is on their phone, not in the database.
 In a workspace with no `ChatStorage.sqlite` yet, live creates an empty
 one and says so; nothing from before the link is captured.
 

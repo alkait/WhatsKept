@@ -19,8 +19,6 @@ import (
 	"time"
 )
 
-const urlFetchTimeout = 60 * time.Second
-
 var errNotHTTPS = errors.New("the URL must be https")
 
 // urlClient never goes through a proxy, which would hide the address
@@ -29,7 +27,9 @@ var urlClient = &http.Client{
 	Transport: &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: 15 * time.Second, Control: publicOnly}).DialContext,
 		TLSHandshakeTimeout: 15 * time.Second,
-		ForceAttemptHTTP2:   true,
+		// The whole download may take minutes; a silent server may not.
+		ResponseHeaderTimeout: 60 * time.Second,
+		ForceAttemptHTTP2:     true,
 	},
 	CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if r.URL.Scheme != "https" {
@@ -71,23 +71,23 @@ func publicAddr(a netip.Addr) bool {
 	return a.IsGlobalUnicast() && !a.IsPrivate() && !sharedNet.Contains(a)
 }
 
-// fetchURL downloads a file to send into memory, refusing one past the
-// limit or one check refuses. Errors name the URL without its query
-// string, which may carry a signature.
-func fetchURL(ctx context.Context, client *http.Client, raw string, check func([]byte) error) ([]byte, error) {
+// fetchURL downloads a file to send, handing its content to store along
+// with a name for it. That name, in errors too, is the URL without its
+// query string, which may carry a signature.
+func fetchURL(ctx context.Context, client *http.Client, raw string, store func(name string, r io.Reader) error) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
-		return nil, errors.New("the URL is not valid")
+		return errors.New("the URL is not valid")
 	}
 	if u.Scheme != "https" {
-		return nil, errNotHTTPS
+		return errNotHTTPS
 	}
 	name := "https://" + u.Host + u.EscapedPath()
-	ctx, cancel := context.WithTimeout(ctx, urlFetchTimeout)
+	ctx, cancel := context.WithTimeout(ctx, sendTimeout+transferTime(VideoMaxBytes))
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, errors.New("the URL is not valid")
+		return errors.New("the URL is not valid")
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -96,21 +96,11 @@ func fetchURL(ctx context.Context, client *http.Client, raw string, check func([
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return nil, fmt.Errorf("download %s: %w", name, err)
+		return fmt.Errorf("download %s: %w", name, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download %s: HTTP %d", name, resp.StatusCode)
+		return fmt.Errorf("download %s: HTTP %d", name, resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, SendMaxBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("download %s: %w", name, err)
-	}
-	if len(data) > SendMaxBytes {
-		return nil, fmt.Errorf("%s is over %d MiB", name, SendMaxBytes>>20)
-	}
-	if err := check(data); err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
-	}
-	return data, nil
+	return store(name, resp.Body)
 }

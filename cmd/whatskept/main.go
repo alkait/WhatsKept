@@ -30,10 +30,11 @@ Usage:
                                      16 MiB, and is sent as it is; a URL must be public and
                                      download the audio directly [--reply-to <stanza-id>]
   whatskept send <chat> --media <file|https-url>
-                                     send a JPEG or PNG image, or an MP4 video (H.264 + AAC), at
-                                     most 16 MiB; place and device metadata is removed
+                                     send a JPEG or PNG image, at most 16 MiB, or an MP4 video
+                                     (H.264 + AAC), at most 90 MiB; place and device metadata is
+                                     removed
                                      [--caption <text>] [--reply-to <stanza-id>] [--mention <phone|jid>]…
-                                     [--gif] plays a silent MP4 as a GIF
+                                     [--gif] plays a silent MP4 as a GIF, at most 16 MiB
                                      [--preview <image>] the still shown before a video is downloaded
   whatskept send <chat> --forward <stanza-id>
                                      forward a message (text, image, voice note, document) to a chat

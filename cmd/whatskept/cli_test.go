@@ -748,6 +748,10 @@ func TestCLISendMedia(t *testing.T) {
 			t.Errorf("%v: exit %d, stdout = %q, stderr = %q", c.args, code, stdout, stderr)
 		}
 	}
+	// Sent or refused, no copy stays behind.
+	if left, err := os.ReadDir(filepath.Join(dir, ".whatskept", "uploads")); err != nil || len(left) != 0 {
+		t.Errorf("uploads: %v, %v", left, err)
+	}
 }
 
 func TestCLISendRejectsBadChat(t *testing.T) {

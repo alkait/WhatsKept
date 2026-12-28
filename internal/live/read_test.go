@@ -14,6 +14,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"whatskept/internal/workspace"
+
+	"whatskept/internal/chatdb"
 )
 
 // at is the instant Cocoa seconds c names.
@@ -25,7 +27,7 @@ func at(c float64) time.Time {
 // name tables v_chats also reads; they are added empty.
 func unreadOf(t *testing.T, w *Writer, pk int64) int {
 	t.Helper()
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

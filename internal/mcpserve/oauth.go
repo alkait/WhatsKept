@@ -56,7 +56,7 @@ type claims struct {
 	Kind      string   `json:"k"`
 	Exp       int64    `json:"e,omitempty"`
 	Nonce     string   `json:"j"`
-	Name      string   `json:"n,omitempty"` // client: display name
+	Name      string   `json:"n,omitempty"` // client: display name; upload: the file's name
 	Redirects []string `json:"r,omitempty"` // client: registered redirect URIs
 	Client    string   `json:"c,omitempty"` // code, access, refresh: client fingerprint
 	Redirect  string   `json:"u,omitempty"` // code: the redirect it was issued for
@@ -127,6 +127,14 @@ func (o *oauth) spend(nonce string, exp int64) bool {
 	return true
 }
 
+// spent tells whether a nonce was used, without using it.
+func (o *oauth) spent(nonce string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, ok := o.used[nonce]
+	return ok
+}
+
 // baseURL is the origin the client used to reach us. A proxy that
 // terminates TLS says so with X-Forwarded-Proto.
 func baseURL(r *http.Request) string {
@@ -138,10 +146,12 @@ func baseURL(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
-// routes serves /mcp behind the gate, plus the OAuth endpoints.
-func (o *oauth) routes(mcpHandler http.Handler) http.Handler {
+// routes serves /mcp behind the gate, plus the OAuth endpoints and
+// uploads into the workspace at root (upload.go).
+func (o *oauth) routes(mcpHandler http.Handler, root string) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", o.gate(mcpHandler))
+	mux.Handle("/mcp", o.gate(withBase(mcpHandler)))
+	mux.HandleFunc("PUT "+uploadPath+"{ticket}", o.upload(root))
 	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", public(http.MethodGet, o.resourceMeta("/mcp")))
 	// The root form describes the origin itself (RFC 9728 §3.1).
 	mux.HandleFunc("/.well-known/oauth-protected-resource", public(http.MethodGet, o.resourceMeta("")))

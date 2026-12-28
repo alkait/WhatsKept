@@ -34,7 +34,7 @@ func ScanQueue(unenriched string) ([]QueueItem, error) {
 // Outcome is ProcessFile's verdict on one file. Exactly one of Write
 // and Err is set; CostUSD is the spend incurred either way.
 type Outcome struct {
-	Write   func(db *sql.DB) error
+	Write   func(context.Context, *sql.DB) error
 	CostUSD float64
 	Err     error
 }

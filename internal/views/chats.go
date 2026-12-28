@@ -27,7 +27,14 @@ func EnsureChats(db *sql.DB, now time.Time) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+	n, err := ensureChats(tx, now)
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
 
+func ensureChats(tx *sql.Tx, now time.Time) (int, error) {
 	existed, err := hasTable(tx, "wa_chat_read")
 	if err != nil {
 		return 0, err
@@ -46,7 +53,7 @@ func EnsureChats(db *sql.DB, now time.Time) (int, error) {
 			return 0, err
 		}
 	}
-	return int(n), tx.Commit()
+	return int(n), nil
 }
 
 // Cocoa converts t to Cocoa seconds, the unit of ZMESSAGEDATE.

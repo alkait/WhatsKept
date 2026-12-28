@@ -73,52 +73,21 @@ func readChangeOf(evt any) (readChange, bool) {
 // phone JID or its LID. A chat that is not in the database is left
 // alone and reported with ok false.
 func (w *Writer) SetRead(ctx context.Context, chat types.JID, read bool, at time.Time) (pk int64, ok bool, err error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	db, err := openRW(w.dbPath)
+	err = w.write(ctx, func(tx *sql.Tx) error {
+		if pk, ok, err = w.findChat(ctx, tx, chat); err != nil || !ok {
+			return err
+		}
+		return markRead(ctx, tx, pk, read, at)
+	})
 	if err != nil {
 		return 0, false, err
 	}
-	defer db.Close()
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, false, err
-	}
-	defer tx.Rollback()
-
-	pk, ok, err = w.findChat(ctx, tx, chat)
-	if err != nil || !ok {
-		return 0, false, err
-	}
-	if err := markRead(ctx, tx, pk, read, at); err != nil {
-		return 0, false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, false, err
-	}
-	return pk, true, nil
+	return pk, ok, nil
 }
 
 // recordRead stores the read change live just made for the chat at pk.
 func (w *Writer) recordRead(ctx context.Context, pk int64, read bool, at time.Time) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	db, err := openRW(w.dbPath)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := markRead(ctx, tx, pk, read, at); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return w.write(ctx, func(tx *sql.Tx) error { return markRead(ctx, tx, pk, read, at) })
 }
 
 // markRead applies one change. A read moves read_through forward —

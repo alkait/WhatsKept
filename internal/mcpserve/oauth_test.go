@@ -34,7 +34,7 @@ func newHarness(t *testing.T, token string) *harness {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 	h.clock.Store(time.Now().Unix())
-	h.ts = httptest.NewServer(newHandler(newMCPServer(writeFixtureDB(t)), token,
+	h.ts = httptest.NewServer(newHandler(writeFixtureDB(t), token,
 		func() time.Time { return time.Unix(h.clock.Load(), 0) }))
 	t.Cleanup(h.ts.Close)
 	return h

@@ -129,7 +129,7 @@ func connect(t *testing.T, dbPath string) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
 	serverT, clientT := mcp.NewInMemoryTransports()
-	go newMCPServer(dbPath).Run(ctx, serverT)
+	go newMCPServer(dbPath, nil).Run(ctx, serverT)
 	sess, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, clientT, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -306,7 +306,7 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // token is the gate, and the old token-in-path URL is gone.
 func TestHTTPTransport(t *testing.T) {
 	const token = "0123456789abcdef0123456789abcdef"
-	ts := httptest.NewServer(newHandler(newMCPServer(writeFixtureDB(t)), token, time.Now))
+	ts := httptest.NewServer(newHandler(writeFixtureDB(t), token, time.Now))
 	t.Cleanup(ts.Close)
 
 	for _, tc := range []struct {
@@ -512,24 +512,28 @@ func TestSend(t *testing.T) {
 		want string
 	}{
 		{map[string]any{"to": "+971501111111", "voice_file": voice, "text": "hi"}, "a voice note goes alone"},
-		{map[string]any{"to": "+971501111111", "voice_file": "note.ogg"}, "must be an https URL or an absolute path"},
+		{map[string]any{"to": "+971501111111", "voice_file": "note.ogg"}, "must be an absolute path, an https URL or an upload"},
 		{map[string]any{"to": "+971501111111", "voice_file": "http://example.com/note.ogg"}, "must be https"},
 		{map[string]any{"to": "+971501111111", "voice_file": "https://127.0.0.1:1/note.ogg"}, "not a public address"},
 		{map[string]any{"to": "+971501111111", "voice_file": song}, "a voice note must be an Ogg Opus file, mono"},
 		{map[string]any{"to": "+971501111111", "voice_file": filepath.Dir(voice)}, "is not a file"},
 		{map[string]any{"to": "+971501111111", "voice_file": voice + ".missing"}, "no such file"},
-		{map[string]any{"to": "+971501111111", "voice_file": voice + ".missing"}, "offer these two options"},
-		{map[string]any{"to": "+971501111111", "media_file": voice + ".missing"}, "offer these two options"},
-		{map[string]any{"to": "+971501111111", "media_file": "a.jpg"}, "media_file must be an https URL or an absolute path"},
+		{map[string]any{"to": "+971501111111", "voice_file": voice + ".missing"}, "absolute path on this machine"},
+		{map[string]any{"to": "+971501111111", "media_file": voice + ".missing"}, "absolute path on this machine"},
+		{map[string]any{"to": "+971501111111", "media_file": "a.jpg"}, "media_file must be an absolute path, an https URL or an upload"},
 		{map[string]any{"to": "+971501111111", "media_file": voice}, "not a JPEG or PNG image, or an MP4 video"},
 		{map[string]any{"to": "+971501111111", "media_file": gif, "voice_file": voice}, "a voice note goes alone"},
 		{map[string]any{"to": "+971501111111", "media_file": gif, "forward": "s1"}, "not both"},
 		{map[string]any{"to": "+971501111111", "text": "hi", "gif": true}, "go with media_file"},
-		{map[string]any{"to": "+971501111111", "media_file": gif, "preview_file": gif + ".missing"}, "offer these two options"},
+		{map[string]any{"to": "+971501111111", "media_file": gif, "preview_file": gif + ".missing"}, "absolute path on this machine"},
 	} {
 		if res := call(t, sess, "send", c.args, nil); !res.IsError || !strings.Contains(errText(res), c.want) {
 			t.Errorf("%v: want %q, got %q", c.args, c.want, errText(res))
 		}
+	}
+	// Sent or refused, no copy stays behind.
+	if left, err := os.ReadDir(filepath.Join(filepath.Dir(path), ".whatskept", "uploads")); err != nil || len(left) != 0 {
+		t.Errorf("uploads: %v, %v", left, err)
 	}
 }
 
@@ -662,7 +666,7 @@ func TestSendWithoutLive(t *testing.T) {
 // flow (claude.ai and most clients). Both must reach the tools.
 func TestHTTPProtocolVersions(t *testing.T) {
 	const token = "0123456789abcdef0123456789abcdef"
-	ts := httptest.NewServer(newHandler(newMCPServer(writeFixtureDB(t)), token, time.Now))
+	ts := httptest.NewServer(newHandler(writeFixtureDB(t), token, time.Now))
 	t.Cleanup(ts.Close)
 
 	// rpc posts one JSON-RPC message and returns the status and the

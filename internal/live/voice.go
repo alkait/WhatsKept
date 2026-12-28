@@ -7,7 +7,6 @@ package live
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"errors"
 
@@ -21,15 +20,11 @@ const voiceMime = "audio/ogg; codecs=opus"
 // errVoiceFormat says what a voice note must be.
 var errVoiceFormat = errors.New("a voice note must be an Ogg Opus file, mono (.ogg / .opus) — convert the audio first")
 
-// ReadVoice reads the audio to send as a voice note from a file or an
-// https URL, refusing one that is not mono Ogg Opus.
-func ReadVoice(ctx context.Context, src string) ([]byte, error) {
-	return readSource(ctx, src, checkVoice)
-}
-
-func checkVoice(audio []byte) error {
-	_, err := voiceSeconds(audio)
-	return err
+// prepareVoice checks the audio to send as a voice note.
+func prepareVoice(audio []byte) (attachment, error) {
+	seconds, err := voiceSeconds(audio)
+	return attachment{body: bytes.NewReader(audio), size: int64(len(audio)), kind: whatsmeow.MediaAudio,
+		mime: voiceMime, seconds: seconds}, err
 }
 
 // voiceSeconds checks that audio is mono Ogg Opus and returns its
@@ -74,17 +69,17 @@ func voiceSeconds(audio []byte) (uint32, error) {
 }
 
 // voiceMessage is the message that sends an uploaded voice note.
-func voiceMessage(ogg []byte, seconds uint32, up whatsmeow.UploadResponse, info *waE2E.ContextInfo) *waE2E.Message {
+func voiceMessage(a attachment, up whatsmeow.UploadResponse, info *waE2E.ContextInfo) *waE2E.Message {
 	return &waE2E.Message{AudioMessage: &waE2E.AudioMessage{
 		PTT:           proto.Bool(true),
-		Mimetype:      proto.String(voiceMime),
-		Seconds:       proto.Uint32(seconds),
+		Mimetype:      proto.String(a.mime),
+		Seconds:       proto.Uint32(a.seconds),
 		URL:           proto.String(up.URL),
 		DirectPath:    proto.String(up.DirectPath),
 		MediaKey:      up.MediaKey,
 		FileEncSHA256: up.FileEncSHA256,
 		FileSHA256:    up.FileSHA256,
-		FileLength:    proto.Uint64(uint64(len(ogg))),
+		FileLength:    proto.Uint64(uint64(a.size)),
 		ContextInfo:   info,
 	}}
 }

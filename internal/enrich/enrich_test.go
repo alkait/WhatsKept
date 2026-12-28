@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"whatskept/internal/views"
 )
@@ -488,6 +489,73 @@ func TestRunCommitFailureKeepsFile(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Error("file must be kept when the DB write fails")
+	}
+}
+
+// TestRunWaitsForLock: live writing at the same moment delays the
+// result and the index rebuild; it doesn't cost either.
+func TestRunWaitsForLock(t *testing.T) {
+	root := writeWorkspace(t, 1)
+	writeQueued(t, root, "voice", "1.opus")
+	live, err := sql.Open("sqlite", filepath.Join(root, "ChatStorage.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	live.SetMaxOpenConns(1)
+	lock := func() {
+		if _, err := live.Exec(`BEGIN IMMEDIATE`); err != nil {
+			t.Error(err)
+		}
+		time.AfterFunc(100*time.Millisecond, func() { live.Exec(`COMMIT`) })
+	}
+	var calls atomic.Int64
+	reply := perModel(&calls)
+	c, _ := newTestClient(t, 200, func(w http.ResponseWriter, r *http.Request) {
+		lock()
+		reply(w, r)
+	})
+	stats, err := Run(context.Background(), Options{Root: root, Client: c, Concurrency: 1,
+		RebuildFTS: func(path string) (int, error) {
+			lock()
+			return views.Apply(path)
+		}})
+	if err != nil || stats.Voice.Enriched != 1 || stats.FTSRows != 1 {
+		t.Errorf("stats = %+v, %v", stats, err)
+	}
+}
+
+// TestRunDeletedMeanwhile: a message deleted while its file is being
+// read keeps no text, and one whose file is gone costs nothing.
+func TestRunDeletedMeanwhile(t *testing.T) {
+	root := writeWorkspace(t, 1, 2, 3)
+	dbPath := filepath.Join(root, "ChatStorage.sqlite")
+	writeQueued(t, root, "media", "1.jpg")
+	writeQueued(t, root, "voice", "2.opus")
+	gone := writeQueued(t, root, "documents", "3.pdf")
+	var calls atomic.Int64
+	reply := perModel(&calls)
+	c, _ := newTestClient(t, 200, func(w http.ResponseWriter, r *http.Request) {
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Error(err)
+		}
+		defer db.Close()
+		if _, err := db.Exec(`UPDATE ZWAMESSAGE SET ZMESSAGETYPE = 14`); err != nil {
+			t.Error(err)
+		}
+		os.Remove(gone)
+		reply(w, r)
+	})
+	stats, err := run(t, root, c, 1, false)
+	if err != nil || !stats.Drained() || stats.Images.Orphaned+stats.Voice.Orphaned+stats.Documents.Orphaned != 3 {
+		t.Errorf("stats = %+v, %v", stats, err)
+	}
+	if n := query1(t, dbPath, `SELECT (SELECT COUNT(*) FROM wa_image_text) + (SELECT COUNT(*) FROM wa_voice_text)`); n != "0" {
+		t.Errorf("%s texts kept for deleted messages", n)
+	}
+	if calls.Load() != 2 {
+		t.Errorf("%d calls, want 2", calls.Load())
 	}
 }
 

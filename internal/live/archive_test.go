@@ -13,6 +13,8 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 
 	"whatskept/internal/workspace"
+
+	"whatskept/internal/chatdb"
 )
 
 // archiveWriter is a test writer holding chats the way real workspaces
@@ -23,7 +25,7 @@ import (
 func archiveWriter(t *testing.T) *Writer {
 	t.Helper()
 	w, _ := newTestWriter(t)
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

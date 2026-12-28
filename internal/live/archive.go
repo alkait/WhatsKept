@@ -17,6 +17,8 @@ import (
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
+
+	"whatskept/internal/chatdb"
 )
 
 // errNoChat is an archive request for a chat the database doesn't hold.
@@ -45,12 +47,12 @@ type archiveTarget struct {
 // archiveTarget finds chat `to` in the database for an archive change.
 // It must be there: archiving never creates a chat.
 func (w *Writer) archiveTarget(ctx context.Context, to types.JID) (archiveTarget, error) {
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		return archiveTarget{}, err
 	}
 	defer db.Close()
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return archiveTarget{}, err
 	}
@@ -132,53 +134,22 @@ func (w *Writer) archiveJID(ctx context.Context, to types.JID, contact, ident st
 // database is left alone — archiving never creates one — and reported
 // with ok false.
 func (w *Writer) SetArchived(ctx context.Context, chat types.JID, archived bool) (pk int64, ok bool, err error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	db, err := openRW(w.dbPath)
+	err = w.write(ctx, func(tx *sql.Tx) error {
+		if pk, ok, err = w.findChat(ctx, tx, chat); err != nil || !ok {
+			return err
+		}
+		return markArchived(ctx, tx, pk, archived)
+	})
 	if err != nil {
 		return 0, false, err
 	}
-	defer db.Close()
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, false, err
-	}
-	defer tx.Rollback()
-
-	pk, ok, err = w.findChat(ctx, tx, chat)
-	if err != nil || !ok {
-		return 0, false, err
-	}
-	if err := markArchived(ctx, tx, pk, archived); err != nil {
-		return 0, false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, false, err
-	}
-	return pk, true, nil
+	return pk, ok, nil
 }
 
 // recordArchived stores the state live just set for the chat at pk —
 // by row, since archiveTarget already found it.
 func (w *Writer) recordArchived(ctx context.Context, pk int64, archived bool) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	db, err := openRW(w.dbPath)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := markArchived(ctx, tx, pk, archived); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return w.write(ctx, func(tx *sql.Tx) error { return markArchived(ctx, tx, pk, archived) })
 }
 
 func markArchived(ctx context.Context, tx *sql.Tx, pk int64, archived bool) error {

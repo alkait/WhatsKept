@@ -24,7 +24,14 @@ func EnsureReactions(db *sql.DB) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+	n, err := ensureReactions(tx)
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
 
+func ensureReactions(tx *sql.Tx) (int, error) {
 	existed, err := hasTable(tx, "wa_reaction")
 	if err != nil {
 		return 0, err
@@ -49,7 +56,7 @@ func EnsureReactions(db *sql.DB) (int, error) {
 			return 0, fmt.Errorf("backfill reactions: %w", err)
 		}
 	}
-	return n, tx.Commit()
+	return n, nil
 }
 
 func hasTable(tx *sql.Tx, name string) (bool, error) {

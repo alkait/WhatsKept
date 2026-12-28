@@ -6,13 +6,14 @@
 package views
 
 import (
+	"context"
 	"database/sql"
 	_ "embed"
 	"fmt"
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"whatskept/internal/chatdb"
 )
 
 //go:embed embed/views.sql
@@ -20,30 +21,34 @@ var viewsSQL string
 
 // Apply runs the embedded views.sql against the database at dbPath and
 // rebuilds messages_fts. Idempotent — the script drops and recreates
-// everything it owns. Returns the number of rows in the FTS index.
-func Apply(dbPath string) (int, error) {
-	db, err := sql.Open("sqlite", dbPath)
+// everything it owns — and one transaction: live may be writing and mcp
+// reading, and neither must find it half done. Returns the number of
+// rows in the FTS index.
+func Apply(dbPath string) (n int, err error) {
+	db, err := chatdb.Open(dbPath)
 	if err != nil {
 		return 0, fmt.Errorf("open db: %w", err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(viewsSQL); err != nil {
-		return 0, fmt.Errorf("apply views: %w", err)
-	}
-	if _, err := EnsureReactions(db); err != nil {
-		return 0, fmt.Errorf("apply reactions: %w", err)
-	}
-	if _, err := EnsureChats(db, time.Now()); err != nil {
-		return 0, fmt.Errorf("apply chats: %w", err)
-	}
-	if err := EnsureLists(db); err != nil {
-		return 0, err
-	}
-	n, err := rebuildFTS(db)
-	if err != nil {
-		return 0, fmt.Errorf("rebuild fts: %w", err)
-	}
-	return n, nil
+	err = chatdb.Write(context.Background(), db, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(viewsSQL); err != nil {
+			return fmt.Errorf("apply views: %w", err)
+		}
+		if _, err := ensureReactions(tx); err != nil {
+			return fmt.Errorf("apply reactions: %w", err)
+		}
+		if _, err := ensureChats(tx, time.Now()); err != nil {
+			return fmt.Errorf("apply chats: %w", err)
+		}
+		if err := EnsureLists(tx); err != nil {
+			return err
+		}
+		if n, err = rebuildFTS(tx); err != nil {
+			return fmt.Errorf("rebuild fts: %w", err)
+		}
+		return nil
+	})
+	return n, err
 }
 
 // rebuildFTS wipes and repopulates messages_fts from the current DB
@@ -57,7 +62,7 @@ func Apply(dbPath string) (int, error) {
 // The enrichment tables are probed for existence so this extends
 // automatically when enrichment lands; the CREATE VIRTUAL TABLE mirrors
 // views.sql exactly — keep the two in sync if the tokenizer changes.
-func rebuildFTS(db *sql.DB) (int, error) {
+func rebuildFTS(db *sql.Tx) (int, error) {
 	selectParts := []string{"COALESCE(m.ZTEXT, '')"}
 	joinParts := []string{}
 	whereParts := []string{"(m.ZTEXT IS NOT NULL AND m.ZTEXT <> '')"}
@@ -133,7 +138,7 @@ func rebuildFTS(db *sql.DB) (int, error) {
 	return n, nil
 }
 
-func tableExists(db *sql.DB, name string) (bool, error) {
+func tableExists(db *sql.Tx, name string) (bool, error) {
 	var n int
 	err := db.QueryRow(
 		`SELECT COUNT(*) FROM sqlite_master

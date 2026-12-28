@@ -93,19 +93,21 @@ func runSend(o sendOpts) error {
 	case o.forward != "":
 		sent, err = live.Forward(ctx, root, o.chat, o.forward)
 	case o.voice != "":
-		var audio []byte
-		if audio, err = live.ReadVoice(ctx, o.voice); err == nil {
+		var audio string
+		if audio, err = live.TakeVoice(ctx, root, o.voice); err == nil {
 			sent, err = live.SendVoice(ctx, root, o.chat, audio, o.replyTo)
+			live.Drop(root, audio)
 		}
 	case o.media != "":
 		m := live.Media{GIF: o.gif, Caption: o.text, ReplyTo: o.replyTo, Mentions: o.mentions}
-		m.File, err = live.ReadMedia(ctx, o.media)
+		m.File, err = live.TakeMedia(ctx, root, o.media)
 		if err == nil && o.preview != "" {
-			m.Preview, err = live.ReadMedia(ctx, o.preview)
+			m.Preview, err = live.TakeMedia(ctx, root, o.preview)
 		}
 		if err == nil {
 			sent, err = live.SendMedia(ctx, root, o.chat, m)
 		}
+		live.Drop(root, m.File, m.Preview)
 	default:
 		sent, err = live.Send(ctx, root, o.chat, o.text, o.replyTo, o.mentions...)
 	}

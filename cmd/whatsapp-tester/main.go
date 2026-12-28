@@ -42,6 +42,7 @@ Usage:
   whatsapp-tester react <jid> <target> <emoji>  react to a message the tester sent; "" withdraws
   whatsapp-tester revoke <jid> <target>         delete an earlier message for everyone
   whatsapp-tester send-image <jid> <file> [caption]   send an image
+  whatsapp-tester send-video <jid> <file> [caption]   send an MP4 video
   whatsapp-tester send-voice <jid> <file>       send a voice note (ogg opus)
   whatsapp-tester send-pdf <jid> <file>         send a PDF document
   whatsapp-tester await <id>                    wait (60s) for a message to arrive, print its mentions
@@ -107,6 +108,12 @@ func main() {
 			caption = args[3]
 		}
 		err = runSendImage(ctx, args[1], args[2], caption)
+	case "send-video":
+		if len(args) != 3 && len(args) != 4 {
+			fmt.Fprint(os.Stderr, "send-video requires <jid> <file> [caption]\n\n"+usage)
+			os.Exit(2)
+		}
+		err = runSendVideo(ctx, args[1], args[2], strings.Join(args[3:], ""))
 	case "send-voice":
 		if len(args) != 3 {
 			fmt.Fprint(os.Stderr, "send-voice requires <jid> <file>\n\n"+usage)
@@ -430,6 +437,21 @@ func runSendImage(ctx context.Context, jid, file, caption string) error {
 			m.Caption = proto.String(caption)
 		}
 		return &waE2E.Message{ImageMessage: m}
+	})
+}
+
+func runSendVideo(ctx context.Context, jid, file, caption string) error {
+	return sendMedia(ctx, jid, file, whatsmeow.MediaVideo, func(up whatsmeow.UploadResponse, data []byte) *waE2E.Message {
+		return &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
+			Mimetype:      proto.String("video/mp4"),
+			Caption:       proto.String(caption),
+			URL:           proto.String(up.URL),
+			DirectPath:    proto.String(up.DirectPath),
+			MediaKey:      up.MediaKey,
+			FileEncSHA256: up.FileEncSHA256,
+			FileSHA256:    up.FileSHA256,
+			FileLength:    proto.Uint64(uint64(len(data))),
+		}}
 	})
 }
 

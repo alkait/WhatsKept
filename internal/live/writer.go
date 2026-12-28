@@ -24,6 +24,7 @@ package live
 // from the phone under a different rowid).
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -40,9 +41,9 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	_ "modernc.org/sqlite"
 
 	"whatskept/internal/backup"
+	"whatskept/internal/chatdb"
 	"whatskept/internal/views"
 )
 
@@ -232,7 +233,7 @@ func decide(evt *events.Message, secret *secretPayload) plan {
 			p.Action, p.SkipReason = actionSkip, "secret payload: "+secret.Kind.String()
 			return p
 		}
-		text, _ := textOf(secret.Msg)
+		text := editedText(secret.Msg)
 		if text == "" {
 			p.Action, p.SkipReason = actionSkip,
 				"decrypted edit has no text fields="+messageFields(secret.Msg)
@@ -266,12 +267,7 @@ func decide(evt *events.Message, secret *secretPayload) plan {
 		//   2. an encrypted envelope, handled above.
 		// whatsmeow only unwraps (1) on the history-sync path, never
 		// for live messages, so the nesting has to be undone here.
-		text, _ := textOf(msg)
-		if text == "" {
-			if edited := msg.GetProtocolMessage().GetEditedMessage(); edited != nil {
-				text, _ = textOf(edited)
-			}
-		}
+		text := cmp.Or(editedText(msg), editedText(msg.GetProtocolMessage().GetEditedMessage()))
 		if text == "" {
 			p.Action, p.SkipReason = actionSkip, "edit without text fields="+messageFields(msg)
 			return p
@@ -313,6 +309,15 @@ func decide(evt *events.Message, secret *secretPayload) plan {
 
 	p.Action, p.Text, p.QuotedID = actionInsert, text, quoted
 	return p
+}
+
+// editedText is the new text an edit carries: a message's body, or an
+// attachment's caption.
+func editedText(msg *waE2E.Message) string {
+	text, _ := textOf(msg)
+	return cmp.Or(text, msg.GetImageMessage().GetCaption(), msg.GetVideoMessage().GetCaption(),
+		msg.GetDocumentMessage().GetCaption(),
+		msg.GetDocumentWithCaptionMessage().GetMessage().GetDocumentMessage().GetCaption())
 }
 
 // textOf pulls the body out of the two message shapes that carry text,
@@ -502,10 +507,17 @@ type Result struct {
 	mediaFinal string
 }
 
-func openRW(path string) (*sql.DB, error) {
-	// busy_timeout: the MCP server may hold read transactions on the
-	// same file; a write should wait, not fail.
-	return sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+// write runs fn in one transaction, waiting out other writers. fn may
+// run more than once.
+func (w *Writer) write(ctx context.Context, fn func(*sql.Tx) error) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	db, err := chatdb.Open(w.dbPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return chatdb.Write(ctx, db, fn)
 }
 
 // EnsureReady proves the DB is a writable ChatStorage and creates the
@@ -514,7 +526,7 @@ func openRW(path string) (*sql.DB, error) {
 // doesn't have. Called once at startup so failure is loud and
 // immediate rather than appearing on the first message that matters.
 func (w *Writer) EnsureReady(ctx context.Context) error {
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		return err
 	}
@@ -527,6 +539,11 @@ func (w *Writer) EnsureReady(ctx context.Context) error {
 	}
 	if n == 0 {
 		return fmt.Errorf("%s has no ZWAMESSAGE table — not a ChatStorage database", w.dbPath)
+	}
+	// The phone's database already is WAL; one live started empty is not,
+	// and there a long query by mcp would block every write.
+	if _, err := db.ExecContext(ctx, `PRAGMA journal_mode = WAL`); err != nil {
+		logf("could not switch the database to WAL: %v — trying again at the next start", err)
 	}
 	if _, err := db.ExecContext(ctx,
 		`CREATE TABLE IF NOT EXISTS wa_live_pk (pk INTEGER PRIMARY KEY)`); err != nil {
@@ -584,7 +601,7 @@ func (w *Writer) Apply(ctx context.Context, p plan) (Result, error) {
 		p.Media.Size = uint64(len(data))
 	}
 
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		return Result{}, err
 	}
@@ -844,11 +861,21 @@ func applyEdit(ctx context.Context, tx *sql.Tx, p plan) (Result, error) {
 	if !ok {
 		return Result{Action: actionSkip, Reason: "edit target not present"}, nil
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE ZWAMESSAGE SET ZTEXT = ? WHERE Z_PK = ?`, p.Text, pk); err != nil {
+	var msgType sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT ZMESSAGETYPE FROM ZWAMESSAGE WHERE Z_PK = ?`, pk).Scan(&msgType); err != nil {
 		return Result{}, err
 	}
-	if err := ftsReplace(ctx, tx, pk, p.Text); err != nil {
+	q := `UPDATE ZWAMESSAGE SET ZTEXT = ? WHERE Z_PK = ?`
+	switch {
+	case msgType.Int64 == 14:
+		return Result{Action: actionSkip, Reason: "edit target deleted"}, nil
+	case mediaPathFor(pk, int(msgType.Int64), "") != "": // an attachment's text is its caption
+		q = `UPDATE ZWAMEDIAITEM SET ZTITLE = ? WHERE ZMESSAGE = ?`
+	}
+	if _, err := tx.ExecContext(ctx, q, p.Text, pk); err != nil {
+		return Result{}, err
+	}
+	if err := refreshFTSRow(tx, pk); err != nil {
 		return Result{}, err
 	}
 	return Result{Action: actionEdit, PK: pk}, nil
@@ -1176,12 +1203,12 @@ func resolveGroupMember(ctx context.Context, tx *sql.Tx, chatPK int64, sender ty
 // The quoted body is what the recipient's client shows above the reply:
 // the target's text, or for an attachment its caption or filename.
 func (w *Writer) quote(ctx context.Context, to types.JID, stanzaID string) (*waE2E.ContextInfo, error) {
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}

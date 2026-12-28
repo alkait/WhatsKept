@@ -13,6 +13,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"whatskept/internal/backup"
+
+	"whatskept/internal/chatdb"
 )
 
 var (
@@ -68,7 +70,7 @@ func importedMedia(t *testing.T, w *Writer) {
 		t.Fatal(err)
 	}
 	key, meta := storedBlobs("/v/t62/old-path.enc")
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

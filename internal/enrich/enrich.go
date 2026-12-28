@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"whatskept/internal/chatdb"
 )
 
 const (
@@ -141,8 +141,8 @@ type item struct {
 // outcome is a worker's verdict on one item, applied by the collector.
 type outcome struct {
 	it      item
-	write   func(db *sql.DB) error // nil when err != nil
-	costUSD float64                // spend incurred, success or not
+	write   func(context.Context, *sql.DB) error // nil when err != nil
+	costUSD float64                              // spend incurred, success or not
 	err     error
 }
 
@@ -164,7 +164,7 @@ func Run(ctx context.Context, opts Options) (Stats, error) {
 		return stats, err
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := chatdb.Open(dbPath)
 	if err != nil {
 		return stats, err
 	}
@@ -267,15 +267,24 @@ func Run(ctx context.Context, opts Options) (Stats, error) {
 	for res := range results {
 		ks := stats.kind(res.it.kind)
 		ks.CostUSD += res.costUSD
-		switch {
-		case res.err == nil:
-			if err := res.write(db); err != nil {
+		if res.err == nil {
+			err := res.write(ctx, db)
+			if errors.Is(err, ErrGone) {
+				res.err = err
+			} else if err != nil {
 				// Commit failed: keep the file — it stays queued.
 				log(fmt.Sprintf("%s %d: db write failed (kept in queue): %v", res.it.kind, res.it.rowid, err))
 				al.line("%s %d transient db write failed: %v (still queued)", res.it.kind, res.it.rowid, err)
 				ks.Remaining++
 				continue
 			}
+		}
+		switch {
+		case errors.Is(res.err, ErrGone):
+			_ = os.Remove(res.it.path)
+			ks.Orphaned++
+			al.line("%s %d orphaned (%v)", res.it.kind, res.it.rowid, res.err)
+		case res.err == nil:
 			_ = os.Remove(res.it.path)
 			ks.Enriched++
 			al.line("%s %d enriched", res.it.kind, res.it.rowid)
@@ -358,12 +367,37 @@ func (s *Stats) kind(k string) *KindStats {
 	}
 }
 
+// ErrGone reports a file whose text is no longer wanted: its message
+// was deleted, or the other enricher finished it first.
+var ErrGone = errors.New("message deleted, or file already enriched")
+
+// save wraps the write of an item's text. The message may have been
+// deleted during the API call; its text must not outlive it.
+func (it item) save(insert func(*sql.Tx) error) func(context.Context, *sql.DB) error {
+	return func(ctx context.Context, db *sql.DB) error {
+		return chatdb.Write(ctx, db, func(tx *sql.Tx) error {
+			var n int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM ZWAMESSAGE WHERE Z_PK = ? AND ZMESSAGETYPE IS NOT 14`,
+				it.rowid).Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				return ErrGone
+			}
+			return insert(tx)
+		})
+	}
+}
+
 // process runs one item's engine call and returns the DB write to apply.
 func process(ctx context.Context, c *Client, it item) outcome {
 	if ctx.Err() != nil {
 		return outcome{it: it, err: ctx.Err()}
 	}
 	data, err := os.ReadFile(it.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return outcome{it: it, err: ErrGone}
+	}
 	if err != nil {
 		return outcome{it: it, err: &Error{Class: ClassPermanent, Msg: "read file: " + err.Error()}}
 	}
@@ -374,12 +408,7 @@ func process(ctx context.Context, c *Client, it item) outcome {
 		if err != nil {
 			return outcome{it: it, costUSD: cost, err: err}
 		}
-		return outcome{it: it, costUSD: cost, write: func(db *sql.DB) error {
-			tx, err := db.Begin()
-			if err != nil {
-				return err
-			}
-			defer tx.Rollback()
+		return outcome{it: it, costUSD: cost, write: it.save(func(tx *sql.Tx) error {
 			// A video's speech is a transcript like a voice note's, so
 			// it joins the same searchable surface.
 			if res.Speech != "" {
@@ -390,38 +419,36 @@ func process(ctx context.Context, c *Client, it item) outcome {
 					return err
 				}
 			}
-			if _, err := tx.Exec(`INSERT OR REPLACE INTO wa_image_text
+			_, err := tx.Exec(`INSERT OR REPLACE INTO wa_image_text
 				(rowid, ocr_text, description, language, source, model, generated_at)
 				VALUES (?, ?, ?, '', 'cloud', ?, ?)`,
-				it.rowid, res.OCRText, res.Description, ImageModel, now); err != nil {
-				return err
-			}
-			return tx.Commit()
-		}}
+				it.rowid, res.OCRText, res.Description, ImageModel, now)
+			return err
+		})}
 	case "voice":
 		transcript, cost, err := transcribeVoice(ctx, c, data)
 		if err != nil {
 			return outcome{it: it, costUSD: cost, err: err}
 		}
-		return outcome{it: it, costUSD: cost, write: func(db *sql.DB) error {
-			_, err := db.Exec(`INSERT OR REPLACE INTO wa_voice_text
+		return outcome{it: it, costUSD: cost, write: it.save(func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT OR REPLACE INTO wa_voice_text
 				(rowid, transcript, language, duration_sec, model, generated_at)
 				VALUES (?, ?, '', NULL, ?, ?)`,
 				it.rowid, transcript, VoiceModel, now)
 			return err
-		}}
+		})}
 	default: // documents
 		res, cost, err := extractDocument(ctx, c, filepath.Base(it.path), data)
 		if err != nil {
 			return outcome{it: it, costUSD: cost, err: err}
 		}
-		return outcome{it: it, costUSD: cost, write: func(db *sql.DB) error {
-			_, err := db.Exec(`INSERT OR REPLACE INTO wa_document_text
+		return outcome{it: it, costUSD: cost, write: it.save(func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT OR REPLACE INTO wa_document_text
 				(rowid, text, page_count, method, generated_at)
 				VALUES (?, ?, ?, ?, ?)`,
 				it.rowid, res.Text, res.PageCount, res.Method, now)
 			return err
-		}}
+		})}
 	}
 }
 

@@ -49,6 +49,11 @@ const (
 	videoMaxSeconds = 120
 )
 
+// videoTooBig tells a video enrichment can't take.
+func videoTooBig(size uint64, seconds uint32) bool {
+	return size > videoMaxBytes || seconds > videoMaxSeconds
+}
+
 // downloadable mirrors whatsmeow.DownloadableMessage. Redeclared here so
 // classification stays a pure function over the protobuf types, and so
 // tests can drive the writer without a WhatsApp connection. The method
@@ -128,7 +133,7 @@ func classifyMedia(msg *waE2E.Message, chat types.JID) *mediaPlan {
 			Size:     vid.GetFileLength(),
 			Mimetype: vid.GetMimetype(),
 			KeyTime:  vid.GetMediaKeyTimestamp(),
-			RowOnly:  vid.GetFileLength() > videoMaxBytes || vid.GetSeconds() > videoMaxSeconds,
+			RowOnly:  videoTooBig(vid.GetFileLength(), vid.GetSeconds()),
 		})
 		if p != nil {
 			p.LocalPath = mediaLocalPath(chat, ".mp4")

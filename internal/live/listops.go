@@ -29,6 +29,8 @@ import (
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
+
+	"whatskept/internal/chatdb"
 )
 
 // ListChange describes a list after a change.
@@ -316,7 +318,7 @@ func (w *Writer) chatForms(ctx context.Context, jid types.JID) []types.JID {
 // replicaState reads the lists back from the replica — what the fake
 // endpoint plans from, having no WhatsApp to ask.
 func (w *Writer) replicaState(ctx context.Context) (listState, error) {
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		return listState{}, err
 	}

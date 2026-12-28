@@ -34,6 +34,8 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
+
+	"whatskept/internal/chatdb"
 )
 
 // forwardSource is the original message a forward copies.
@@ -75,7 +77,7 @@ type fetchFunc func(ctx context.Context, src forwardSource) (directPath string, 
 // forwardSource reads the message with the given stanza ID, from any
 // chat. Refuses what cannot be forwarded with the reason.
 func (w *Writer) forwardSource(ctx context.Context, stanzaID string) (forwardSource, error) {
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		return forwardSource{}, err
 	}

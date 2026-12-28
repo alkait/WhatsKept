@@ -6,12 +6,13 @@ package live
 import (
 	"encoding/binary"
 	"errors"
+	"io"
+	"os"
 )
 
 var errVideoFormat = errors.New("a video must be an MP4 with H.264 video (8-bit 4:2:0) and AAC audio, which every phone plays — convert it first (ffmpeg -i in -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart out.mp4)")
 
 type mp4Video struct {
-	data          []byte // the file, metadata blanked
 	width, height uint32 // as shown, after rotation
 	seconds       uint32
 	sound         bool
@@ -71,20 +72,58 @@ func mp4Find(b []byte, box mp4Box, path ...string) []byte {
 	return b[box.body:box.end]
 }
 
-// readMP4 checks that a phone can play b and returns it ready to send.
+// mp4Top lists the file's outermost boxes, reading only their headers:
+// nearly all of a video is the inside of one of them.
+func mp4Top(f *os.File, size int64) ([]mp4Box, error) {
+	var out []mp4Box
+	for i := int64(0); i < size; {
+		h := make([]byte, 16)
+		n, err := f.ReadAt(h, i)
+		if err != nil && err != io.EOF {
+			return nil, err
+		}
+		if n < 8 {
+			return nil, errCutShort
+		}
+		length, body := uint64(binary.BigEndian.Uint32(h)), i+8
+		switch length {
+		case 0: // runs to the end
+			length = uint64(size - i)
+		case 1: // a 64-bit size follows
+			if n < 16 {
+				return nil, errCutShort
+			}
+			length, body = binary.BigEndian.Uint64(h[8:]), i+16
+		}
+		if length < uint64(body-i) || length > uint64(size-i) {
+			return nil, errCutShort
+		}
+		if len(out) == 1000 { // a real file has a handful
+			return nil, errVideoFormat
+		}
+		out = append(out, mp4Box{string(h[4:8]), int(i), int(body), int(i) + int(length)})
+		i += int64(length)
+	}
+	return out, nil
+}
+
+// readMP4 checks that a phone can play f and makes it ready to send.
 // Metadata boxes — place, device, tags — become blank free space of the
 // same size, so nothing the file points at moves.
-func readMP4(b []byte) (mp4Video, error) {
-	v := mp4Video{data: append([]byte{}, b...)}
-	blank := func(x mp4Box) {
-		copy(v.data[x.start+4:], "free")
-		clear(v.data[x.body:x.end])
-	}
-	top, err := mp4Boxes(b, 0, len(b))
+func readMP4(f *os.File, size int64) (mp4Video, error) {
+	var v mp4Video
+	top, err := mp4Top(f, size)
 	if err != nil {
 		return v, err
 	}
-	if len(top) == 0 || top[0].typ != "ftyp" || len(b) < 12 || string(b[8:12]) == "qt  " {
+	brand := make([]byte, 4)
+	if len(top) == 0 || top[0].typ != "ftyp" || top[0].end < 12 {
+		return v, errVideoFormat
+	}
+	if _, err := f.ReadAt(brand, 8); err != nil {
+		return v, err
+	}
+	if string(brand) == "qt  " {
 		return v, errVideoFormat
 	}
 	var moov *mp4Box
@@ -96,11 +135,30 @@ func readMP4(b []byte) (mp4Video, error) {
 			return v, errors.New("the MP4 is fragmented — rewrite it first (ffmpeg -i in.mp4 -c copy -movflags +faststart out.mp4)")
 		case "ftyp", "mdat":
 		default:
-			blank(x)
+			if _, err := f.WriteAt([]byte("free"), int64(x.start+4)); err != nil {
+				return v, err
+			}
+			if _, err := io.Copy(io.NewOffsetWriter(f, int64(x.body)), io.LimitReader(zeros{}, int64(x.end-x.body))); err != nil {
+				return v, err
+			}
 		}
 	}
 	if moov == nil {
 		return v, errCutShort
+	}
+	// The index is the one box worth having in memory.
+	if moov.end-moov.start > SendMaxBytes {
+		return v, errVideoFormat
+	}
+	b := make([]byte, moov.end-moov.start)
+	at := int64(moov.start)
+	if _, err := f.ReadAt(b, at); err != nil {
+		return v, err
+	}
+	*moov = mp4Box{"moov", 0, moov.body - moov.start, len(b)}
+	blank := func(x mp4Box) {
+		copy(b[x.start+4:], "free")
+		clear(b[x.body:x.end])
 	}
 	kids, err := mp4Boxes(b, moov.body, moov.end)
 	if err != nil {
@@ -130,7 +188,16 @@ func readMP4(b []byte) (mp4Video, error) {
 		return v, errors.New("the MP4 doesn't say how long it is — rewrite it first (ffmpeg -i in.mp4 -c copy -movflags +faststart out.mp4)")
 	}
 	v.seconds = uint32(max((length+scale/2)/scale, 1))
-	return v, nil
+	_, err = f.WriteAt(b, at)
+	return v, err
+}
+
+// zeros reads as zero bytes without end.
+type zeros struct{}
+
+func (zeros) Read(b []byte) (int, error) {
+	clear(b)
+	return len(b), nil
 }
 
 // track takes in one track: the picture's size, or that there is sound.

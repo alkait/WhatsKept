@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -41,8 +42,12 @@ import (
 )
 
 // Generous for a forward, which may wait on the phone to re-upload an
-// attachment and then download it.
+// attachment and then download it. A file's upload gets transferTime on
+// top.
 const sendTimeout = 60 * time.Second
+
+// errUnconfirmed is a send WhatsApp didn't answer in time.
+var errUnconfirmed = errors.New("WhatsApp did not confirm the message, so it may have been sent: do NOT send it again before the user has checked the chat on their phone")
 
 // ErrNotRunning is what Send returns when no live process is listening
 // in the workspace.
@@ -66,12 +71,13 @@ type sendRequest struct {
 	// Mentions are the people the text @-mentions (phone numbers or
 	// user JIDs); each must appear in the text as @<number>.
 	Mentions []string `json:"mentions,omitempty"`
-	// Voice is an audio file to send as a voice note instead of text.
-	Voice []byte `json:"voice,omitempty"`
+	// Files are named as in the workspace's uploads (uploads.go).
+	// Voice is audio to send as a voice note instead of text.
+	Voice string `json:"voice_upload,omitempty"`
 	// Media is an image, video or GIF; Text is then its caption.
-	Media   []byte `json:"media,omitempty"`
+	Media   string `json:"media_upload,omitempty"`
 	GIF     bool   `json:"gif,omitempty"`
-	Preview []byte `json:"preview,omitempty"`
+	Preview string `json:"preview_upload,omitempty"`
 }
 
 type sendReply struct {
@@ -262,6 +268,39 @@ func sentEvent(to types.JID, id types.MessageID, ts time.Time, msg *waE2E.Messag
 // an attachment we uploaded ourselves, stored instead of downloaded.
 type recordFunc func(v *events.Message, forwardOf int64, data []byte) error
 
+const sendFileOp = "send-file"
+
+// prepareFile readies the file a request names, if it names one: the
+// zero attachment has no body. done closes it.
+func prepareFile(root string, req sendRequest) (a attachment, done func(), err error) {
+	done = func() {}
+	if req.Voice != "" {
+		b, err := readUpload(root, req.Voice)
+		if err == nil {
+			a, err = prepareVoice(b)
+		}
+		return a, done, err
+	}
+	if req.Media == "" {
+		return a, done, nil
+	}
+	var preview []byte
+	if req.Preview != "" {
+		if preview, err = readUpload(root, req.Preview); err != nil {
+			return a, done, fmt.Errorf("preview: %w", err)
+		}
+	}
+	f, err := openUpload(root, req.Media)
+	if err != nil {
+		return a, done, err
+	}
+	if a, err = prepareMedia(f, req.GIF, preview); err != nil {
+		f.Close()
+		return a, done, err
+	}
+	return a, func() { f.Close() }, nil
+}
+
 // startSend serves the send endpoint for the workspace at root and
 // advertises it in .whatskept/live.json. The returned stop closes the
 // listener and removes the advertisement.
@@ -281,8 +320,7 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 	send := func(rw http.ResponseWriter, r *http.Request) {
 		reply := func(status int, v sendReply) { writeJSON(rw, status, v) }
 		var req sendRequest
-		// Room for a file and its preview, base64-encoded.
-		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 2*(SendMaxBytes/3*4)+1<<20)).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<20)).Decode(&req); err != nil {
 			reply(http.StatusBadRequest, sendReply{Error: "bad request: " + err.Error()})
 			return
 		}
@@ -295,32 +333,33 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 			reply(http.StatusBadRequest, sendReply{Error: "a forward sends the original as it is — no text, reply_to or mentions with it"})
 			return
 		}
-		if req.Voice != nil && (req.Text != "" || req.Forward != "" || req.Media != nil || len(req.Mentions) > 0) {
+		if req.Voice != "" && (req.Text != "" || req.Forward != "" || req.Media != "" || len(req.Mentions) > 0) {
 			reply(http.StatusBadRequest, sendReply{Error: "a voice note goes alone — no text, forward or mentions with it (reply_to is fine)"})
 			return
 		}
-		if len(req.Voice) > SendMaxBytes {
-			reply(http.StatusBadRequest, sendReply{Error: fmt.Sprintf("the audio is over %d MiB", SendMaxBytes>>20)})
-			return
-		}
-		if req.Media != nil && req.Forward != "" {
+		if req.Media != "" && req.Forward != "" {
 			reply(http.StatusBadRequest, sendReply{Error: "send a file or forward a message, not both"})
 			return
 		}
-		if req.Media == nil && req.Forward == "" && req.Voice == nil && strings.TrimSpace(req.Text) == "" {
+		if req.Media == "" && req.Forward == "" && req.Voice == "" && strings.TrimSpace(req.Text) == "" {
 			reply(http.StatusBadRequest, sendReply{Error: "empty message text"})
 			return
 		}
 
-		var file attachment
-		if req.Media != nil {
-			if file, err = (Media{File: req.Media, GIF: req.GIF, Preview: req.Preview}).prepare(); err != nil {
-				reply(http.StatusBadRequest, sendReply{Error: err.Error()})
-				return
-			}
+		file, done, err := prepareFile(root, req)
+		if err != nil {
+			reply(http.StatusBadRequest, sendReply{Error: err.Error()})
+			return
 		}
+		used := false // sent, or perhaps sent: not to be sent again
+		defer func() {
+			done()
+			if used {
+				Drop(root, req.Voice, req.Media, req.Preview)
+			}
+		}()
 
-		ctx, cancel := context.WithTimeout(r.Context(), sendTimeout)
+		ctx, cancel := context.WithTimeout(r.Context(), sendTimeout+transferTime(file.size))
 		defer cancel()
 		text, mentioned, err := resolveMentions(ctx, people, to, req.Text, req.Mentions)
 		if err != nil {
@@ -368,39 +407,40 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 				Text: proto.String(text), ContextInfo: info}}
 		}
 		var uploaded []byte
-		if req.Voice != nil {
-			seconds, err := voiceSeconds(req.Voice)
-			if err != nil {
-				reply(http.StatusBadRequest, sendReply{Error: err.Error()})
-				return
+		if file.body != nil {
+			up, err := upload(ctx, file.body, file.kind)
+			if err == nil {
+				uploaded, err = file.toQueue()
 			}
-			up, err := upload(ctx, req.Voice, whatsmeow.MediaAudio)
-			if err != nil {
-				logf("voice upload for %s FAILED: %v", to, err)
-				reply(http.StatusBadGateway, sendReply{Error: "voice note upload failed: " + err.Error()})
-				return
-			}
-			msg, uploaded = voiceMessage(req.Voice, seconds, up, info), req.Voice
-		}
-		if req.Media != nil {
-			kind := whatsmeow.MediaImage
-			if file.video {
-				kind = whatsmeow.MediaVideo
-			}
-			up, err := upload(ctx, file.data, kind)
 			if err != nil {
 				logf("upload for %s FAILED: %v", to, err)
-				reply(http.StatusBadGateway, sendReply{Error: "upload failed: " + err.Error()})
+				reply(http.StatusBadGateway, sendReply{Error: "upload failed, nothing was sent: " + err.Error()})
 				return
 			}
-			msg, uploaded = mediaMessage(file, text, up, info), file.data
+			msg = file.message(text, up, info)
 		}
-		id, ts, err := deliver(ctx, to, msg)
+		// The caller may have given up during a long upload. Past this
+		// point its leaving no longer matters: a message on its way out
+		// is seen through and recorded.
+		if err := ctx.Err(); err != nil {
+			logf("send to %s abandoned before sending: %v", to, err)
+			reply(http.StatusBadGateway, sendReply{Error: "nothing was sent: " + err.Error()})
+			return
+		}
+		outCtx, outCancel := context.WithTimeout(context.WithoutCancel(ctx), sendTimeout)
+		defer outCancel()
+		id, ts, err := deliver(outCtx, to, msg)
 		if err != nil {
 			logf("send to %s FAILED: %v", to, err)
+			if errors.Is(err, whatsmeow.ErrMessageTimedOut) || errors.Is(err, context.DeadlineExceeded) {
+				used = true
+				reply(http.StatusBadGateway, sendReply{Error: errUnconfirmed.Error()})
+				return
+			}
 			reply(http.StatusBadGateway, sendReply{Error: "send failed: " + err.Error()})
 			return
 		}
+		used = true
 		out := sendReply{Sent: Sent{ID: string(id), Chat: to.String(), Ts: ts.UTC().Format(time.RFC3339)}}
 		if err := record(sentEvent(to, id, ts, msg), forwardOf, uploaded); err != nil {
 			out.Warning = "sent, but not recorded in the database: " + err.Error()
@@ -408,9 +448,9 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 		reply(http.StatusOK, out)
 	}
 	mux.HandleFunc("POST /"+token+"/send", send)
-	// A name of its own, so a live from before media refuses the request
-	// rather than sending the caption without the file.
-	mux.HandleFunc("POST /"+token+"/send-media", send)
+	// A name of its own, so a live from before uploads refuses the
+	// request rather than sending the caption without the file.
+	mux.HandleFunc("POST /"+token+"/"+sendFileOp, send)
 	mux.HandleFunc("POST /"+token+"/archive", func(rw http.ResponseWriter, r *http.Request) {
 		reply := func(status int, v archiveReply) { writeJSON(rw, status, v) }
 		var req archiveRequest
@@ -597,24 +637,18 @@ func Send(ctx context.Context, root, to, text, replyTo string, mentions ...strin
 	return r.Sent, err
 }
 
-// SendVoice asks the running live to send audio (mono Ogg Opus) to
-// chat `to` as a voice note. A non-empty replyTo is the stanza
-// ID of a message in that chat to quote.
-func SendVoice(ctx context.Context, root, to string, audio []byte, replyTo string) (Sent, error) {
-	if len(audio) == 0 {
-		return Sent{}, errors.New("the audio file is empty")
-	}
-	r, err := post[sendReply](ctx, root, "send", sendRequest{To: to, Voice: audio, ReplyTo: replyTo})
+// SendVoice asks the running live to send audio, a name TakeVoice
+// returned, to chat `to` as a voice note. A non-empty replyTo is the
+// stanza ID of a message in that chat to quote.
+func SendVoice(ctx context.Context, root, to, audio, replyTo string) (Sent, error) {
+	r, err := post[sendReply](ctx, root, sendFileOp, sendRequest{To: to, Voice: audio, ReplyTo: replyTo})
 	return r.Sent, err
 }
 
 // SendMedia asks the running live to send an image, video or GIF to
 // chat `to`.
 func SendMedia(ctx context.Context, root, to string, m Media) (Sent, error) {
-	if len(m.File) == 0 {
-		return Sent{}, errors.New("the file is empty")
-	}
-	r, err := post[sendReply](ctx, root, "send-media", sendRequest{To: to, Text: m.Caption, ReplyTo: m.ReplyTo,
+	r, err := post[sendReply](ctx, root, sendFileOp, sendRequest{To: to, Text: m.Caption, ReplyTo: m.ReplyTo,
 		Mentions: m.Mentions, Media: m.File, GIF: m.GIF, Preview: m.Preview})
 	return r.Sent, err
 }
@@ -665,7 +699,13 @@ func post[R interface{ errText() string }](ctx context.Context, root, op string,
 		return zero, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: sendTimeout + 10*time.Second}
+	// live answers sooner: it limits the preparation, the send, and the
+	// recording, which may wait behind another message's.
+	timeout := 2*sendTimeout + 2*storeWait + 20*time.Second
+	if op == sendFileOp {
+		timeout += transferTime(VideoMaxBytes)
+	}
+	client := &http.Client{Timeout: timeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		// A refused dial is a live.json left behind by a crash.
@@ -696,7 +736,11 @@ func (r readReply) errText() string    { return r.Error }
 
 // fakeUpload stands in for WhatsApp's media servers: nothing leaves the
 // machine, and the download details are made up.
-func fakeUpload(_ context.Context, data []byte, _ whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+func fakeUpload(_ context.Context, file io.Reader, _ whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return whatsmeow.UploadResponse{}, err
+	}
 	sum := sha256.Sum256(data)
 	return whatsmeow.UploadResponse{
 		URL:           "https://mmg.whatsapp.net/fake",

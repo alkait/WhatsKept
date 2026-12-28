@@ -11,16 +11,19 @@ inside one, except `mcp`, which addresses the database file explicitly.
 `.whatskept/` contains `settings.json` — portable configuration,
 including the device/account binding — and, once `live` has linked,
 `session.db` (the companion-device session), plus `live.json` while
-`live` runs. All other state (the shared
-SQLite database, etc.) sits at the workspace root. Secrets come from
-`.env` or the environment, never from settings:
+`live` runs and `uploads/`, where a file being sent waits: a private
+copy, dropped after the send and swept after 10 minutes regardless.
+All other state (the shared SQLite database, etc.) sits at the
+workspace root. Secrets come from `.env` or the environment, never from
+settings:
 
 - `whatskept import <ios-backup-path>` — seed history from an iOS backup,
   enrich everything, resumable. First import binds the workspace to that
   device and WhatsApp account; a different device's or account's backup is
   refused thereafter.
 - `whatskept live` — capture new messages as they arrive, enriched through
-  the same pipeline.
+  the same pipeline. One the database can't take is retried, named in
+  the log, and left unconfirmed so WhatsApp delivers it again.
 - `whatskept send <chat> <text> [--reply-to <stanza-id>] [--mention <phone|jid>]…` — send a text
   through the running `live`, which owns the connection and records the
   message; `--reply-to` quotes an earlier message in that chat;
@@ -35,7 +38,9 @@ SQLite database, etc.) sits at the workspace root. Secrets come from
   `whatskept send <chat> --media <file|https-url> [--caption <text>] [--gif] [--preview <image>]`
   (plus `--reply-to` and `--mention`) sends a JPEG or PNG image or an
   H.264 MP4, the same way: not converted (only a JPEG relying on EXIF
-  to be upright is turned), anything else refused.
+  to be upright is turned), anything else refused. Videos may be up to
+  90 MiB, everything else 16 MiB; one too long or big to enrich is
+  recorded without its file.
   Place and device metadata is stripped first; `--gif` plays a silent
   MP4 as a GIF, which is what WhatsApp's GIFs are; `--preview` is the
   still shown before a video is downloaded.
@@ -59,7 +64,10 @@ SQLite database, etc.) sits at the workspace root. Secrets come from
   unified DB over HTTP at `/mcp`, behind a bearer token (or over stdio with
   `--stdio`, for clients that launch it). Read-only, plus `send`,
   `archive`, `read` and `list` tools that hand off to the live running
-  beside the database.
+  beside the database. To send a file from another machine, `send`
+  answers a path it can't find with a one-time address
+  (`/mcp/upload/<ticket>`, signed, 10 minutes, one file, checked on
+  arrival); the agent PUTs the file there and names it `upload:<id>`.
   Every tool result ends with the serving version, plus a notice for
   the agent to pass on when the call came from an older tool list
   (each tool carries a required `tools_version` argument naming the
@@ -94,6 +102,8 @@ and `TestToleratesUncountedRecords` fail without them.
   no PRs. Releases are cut manually from the Actions tab. Never commit
   or push without the user asking for it.
 - **One DB, one truth.** Import seeds it, live appends to it, mcp reads it.
+  Several processes write it at once: every write goes through
+  `internal/chatdb`, which waits for the others, and is one transaction.
 - **Tested for real.** `whatsapp-tester` (in-repo dev tool at
   `cmd/whatsapp-tester`, paired to a second WhatsApp number, never released)
   drives end-to-end tests against the real account — no asking a human to

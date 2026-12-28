@@ -149,18 +149,14 @@ func (w *Writer) listMember(ctx context.Context, jid string) (string, sql.NullSt
 // ReplaceLists makes wa_list and wa_list_chat what st describes, in one
 // transaction. Returns how many lists and memberships it wrote.
 func (w *Writer) ReplaceLists(ctx context.Context, st listState) (lists, chats int, err error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	db, err := openRW(w.dbPath)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer db.Close()
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer tx.Rollback()
+	err = w.write(ctx, func(tx *sql.Tx) error {
+		lists, chats, err = w.replaceLists(ctx, tx, st)
+		return err
+	})
+	return lists, chats, err
+}
+
+func (w *Writer) replaceLists(ctx context.Context, tx *sql.Tx, st listState) (lists, chats int, err error) {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM wa_list; DELETE FROM wa_list_chat`); err != nil {
 		return 0, 0, fmt.Errorf("clear lists: %w", err)
 	}
@@ -199,7 +195,7 @@ func (w *Writer) ReplaceLists(ctx context.Context, st listState) (lists, chats i
 			chats++
 		}
 	}
-	return lists, chats, tx.Commit()
+	return lists, chats, nil
 }
 
 func putList(ctx context.Context, tx *sql.Tx, id int64, a *waSyncAction.LabelEditAction, position map[int64]int) error {
@@ -236,20 +232,15 @@ func (w *Writer) putMember(ctx context.Context, tx *sql.Tx, id int64, jid string
 // ApplyListRecord records one list change WhatsApp synced — from the
 // phone, another device, or live's own write coming back. Returns a
 // line for the log; empty when the record changed nothing here.
-func (w *Writer) ApplyListRecord(ctx context.Context, index []string, v *waSyncAction.SyncActionValue) (string, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	db, err := openRW(w.dbPath)
-	if err != nil {
-		return "", err
-	}
-	defer db.Close()
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
+func (w *Writer) ApplyListRecord(ctx context.Context, index []string, v *waSyncAction.SyncActionValue) (line string, err error) {
+	err = w.write(ctx, func(tx *sql.Tx) error {
+		line, err = w.applyListRecord(ctx, tx, index, v)
+		return err
+	})
+	return line, err
+}
 
+func (w *Writer) applyListRecord(ctx context.Context, tx *sql.Tx, index []string, v *waSyncAction.SyncActionValue) (string, error) {
 	var line string
 	switch index[0] {
 	case appstate.IndexLabelEdit:
@@ -327,7 +318,7 @@ func (w *Writer) ApplyListRecord(ctx context.Context, index []string, v *waSyncA
 	default:
 		return "", nil
 	}
-	return line, tx.Commit()
+	return line, nil
 }
 
 // listSync keeps the replica: rebuild serializes with incoming changes,

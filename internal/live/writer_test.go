@@ -17,6 +17,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"whatskept/internal/backup"
+
+	"whatskept/internal/chatdb"
 )
 
 // chatStorageDDL is the minimal slice of the iOS schema the writer
@@ -65,7 +67,7 @@ func newTestWriter(t *testing.T) (*Writer, string) {
 
 func queryDB(t *testing.T, w *Writer, query string, args ...any) *sql.Row {
 	t.Helper()
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -576,7 +578,7 @@ func TestReactionLifecycle(t *testing.T) {
 // sees the LID: changing it must replace that row, not add a second.
 func TestReactionReplacesAcrossLIDAndPhone(t *testing.T) {
 	w, _ := newTestWriter(t)
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

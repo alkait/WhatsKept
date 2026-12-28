@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,8 @@ import (
 
 	"whatskept/internal/backup"
 	"whatskept/internal/enrich"
+
+	"whatskept/internal/chatdb"
 )
 
 // fakeOpenRouter serves /key and answers every chat completion with an
@@ -55,7 +58,7 @@ func enrichFixture(t *testing.T) (*Writer, *enricher, string) {
 		t.Fatal(err)
 	}
 
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +192,7 @@ func TestPendingRemovesLeftovers(t *testing.T) {
 	w, e, root := enrichFixture(t)
 	client, calls := fakeOpenRouter(t, 200, imageOK)
 	e.c = client
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +225,7 @@ func TestRefreshFTSRowKeepsDocumentFilename(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +236,7 @@ func TestRefreshFTSRowKeepsDocumentFilename(t *testing.T) {
 		INSERT INTO wa_document_text VALUES (?, 'visa application');`, res.PK); err != nil {
 		t.Fatal(err)
 	}
-	if err := refreshFTSRow(db, res.PK); err != nil {
+	if err := chatdb.Write(context.Background(), db, func(tx *sql.Tx) error { return refreshFTSRow(tx, res.PK) }); err != nil {
 		t.Fatal(err)
 	}
 	var text string

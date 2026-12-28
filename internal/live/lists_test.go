@@ -18,6 +18,8 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
 	"google.golang.org/protobuf/proto"
+
+	"whatskept/internal/chatdb"
 )
 
 // Records as WhatsApp holds them (shapes captured from a real account).
@@ -59,7 +61,7 @@ func remove(m appstate.Mutation) appstate.Mutation {
 // schema lacks the name tables v_chats reads; they are added empty.
 func listRows(t *testing.T, w *Writer, query string) string {
 	t.Helper()
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

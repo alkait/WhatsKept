@@ -56,6 +56,11 @@ func LiveEndpointPath(root string) string {
 	return filepath.Join(root, markerDir, "live.json")
 }
 
+// UploadsDir returns where files on their way out wait to be sent.
+func UploadsDir(root string) string {
+	return filepath.Join(root, markerDir, "uploads")
+}
+
 // Load reads the settings of a workspace.
 func Load(root string) (Settings, error) {
 	var s Settings

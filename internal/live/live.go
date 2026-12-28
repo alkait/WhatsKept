@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,20 @@ import (
 
 const heartbeatEvery = 15 * time.Minute
 
+// openSession opens the companion device's session store. Its writes
+// wait for each other the way openRW's do.
+func openSession(ctx context.Context, path string, log waLog.Logger) (*sqlstore.Container, error) {
+	return sqlstore.New(ctx, "sqlite3", fmt.Sprintf("file:%s?_foreign_keys=on&_busy_timeout=5000&_txlock=immediate", path), log)
+}
+
+func newClient(device *store.Device, log waLog.Logger) *whatsmeow.Client {
+	client := whatsmeow.NewClient(device, log)
+	// A message can be decrypted once. Keeping the result until it is
+	// stored lets one that WhatsApp delivers again be read (keeper.go).
+	client.EnableDecryptedEventBuffer = true
+	return client
+}
+
 // Run links (or re-connects) the workspace's companion device and logs
 // incoming messages until ctx is cancelled.
 func Run(ctx context.Context, root string) error {
@@ -51,8 +66,7 @@ func Run(ctx context.Context, root string) error {
 	store.SetOSInfo("whatskept", [3]uint32{0, 1, 0})
 
 	sessionPath := workspace.SessionDBPath(root)
-	dsn := fmt.Sprintf("file:%s?_foreign_keys=on&_busy_timeout=5000", sessionPath)
-	container, err := sqlstore.New(ctx, "sqlite3", dsn, waLog.Stdout("store", "WARN", false))
+	container, err := openSession(ctx, sessionPath, waLog.Stdout("store", "WARN", false))
 	if err != nil {
 		return fmt.Errorf("open session store %s: %w", sessionPath, err)
 	}
@@ -62,7 +76,7 @@ func Run(ctx context.Context, root string) error {
 	if err != nil {
 		return fmt.Errorf("read device from session store: %w", err)
 	}
-	client := whatsmeow.NewClient(device, waLog.Stdout("client", "WARN", false))
+	client := newClient(device, waLog.Stdout("client", "WARN", false))
 
 	var (
 		msgCount    atomic.Int64
@@ -139,17 +153,9 @@ func Run(ctx context.Context, root string) error {
 		return err
 	}
 
-	// applyMsg writes one message event and returns a log suffix saying
-	// what happened, plus the write error if there was one. forwardOf
-	// is the original's Z_PK when v is a forward we sent, else 0; data
-	// is an attachment we uploaded ourselves.
-	applyMsg := func(v *events.Message, forwardOf int64, data []byte) (string, error) {
-		ctx := context.Background()
-		res, err := w.Apply(ctx, sentPlan(decide(v, decryptSecret(ctx, client, v)), forwardOf, data))
-		if err != nil {
-			writeErrs.Add(1)
-			return fmt.Sprintf(" write=ERROR(%v)", err), err
-		}
+	// counted tallies a stored change and returns a log suffix saying
+	// what happened.
+	counted := func(res Result) string {
 		switch res.Action {
 		case actionInsert:
 			inserted.Add(1)
@@ -166,20 +172,40 @@ func Run(ctx context.Context, root string) error {
 				// chat resolution is forking threads.
 				s += " NEW-CHAT"
 			}
-			return s, nil
+			return s
 		case actionEdit:
 			edited.Add(1)
-			return fmt.Sprintf(" write=edit pk=%d", res.PK), nil
+			return fmt.Sprintf(" write=edit pk=%d", res.PK)
 		case actionRevoke:
 			revoked.Add(1)
-			return fmt.Sprintf(" write=revoke pk=%d", res.PK), nil
+			return fmt.Sprintf(" write=revoke pk=%d", res.PK)
 		case actionReaction:
 			reactions.Add(1)
-			return " write=reaction", nil
+			return " write=reaction"
 		default:
 			skipped.Add(1)
-			return " write=skip(" + res.Reason + ")", nil
+			return " write=skip(" + res.Reason + ")"
 		}
+	}
+	keep := newKeeper(w, func(what string, res Result) {
+		logf("stored late: %s%s", what, counted(res))
+	})
+	go keep.run(ctx)
+
+	// applyMsg writes one message event and returns counted's suffix,
+	// plus the write error if there was one. forwardOf is the original's
+	// Z_PK when v is a forward we sent, else 0; data is an attachment we
+	// uploaded ourselves.
+	applyMsg := func(v *events.Message, forwardOf int64, data []byte) (string, error) {
+		ctx := context.Background()
+		what := fmt.Sprintf("msg id=%s chat=%s sender=%s ts=%s", v.Info.ID, v.Info.Chat, v.Info.Sender,
+			v.Info.Timestamp.UTC().Format(time.RFC3339))
+		res, err := keep.store(ctx, string(v.Info.ID), what, sentPlan(decide(v, decryptSecret(ctx, client, v)), forwardOf, data))
+		if err != nil {
+			writeErrs.Add(1)
+			return fmt.Sprintf(" write=ERROR(%v)", err), err
+		}
+		return counted(res), nil
 	}
 
 	// Auto-reconnect is on by default; the hook makes failures visible
@@ -214,14 +240,18 @@ func Run(ctx context.Context, root string) error {
 		}
 	}
 
-	client.AddEventHandler(func(evt any) {
+	// A handler answering false leaves a message unconfirmed: WhatsApp
+	// delivers it again at the next connect.
+	client.AddEventHandlerWithSuccessStatus(func(evt any) (stored bool) {
+		stored = true
 		switch v := evt.(type) {
 		case *events.MediaRetry:
 			fetcher.handle(v)
 		case *events.Message:
 			msgCount.Add(1)
-			outcome, _ := applyMsg(v, 0, nil)
+			outcome, err := applyMsg(v, 0, nil)
 			logMessage(v, outcome)
+			stored = err == nil
 		case *events.DeleteForMe:
 			// "Delete for me" does NOT travel as a revoke — WhatsApp
 			// syncs it to the user's own devices as an app-state
@@ -230,7 +260,8 @@ func Run(ctx context.Context, root string) error {
 			// file and any derived text removed. The phone deletes its
 			// copy entirely; a tombstone is the conservative choice for
 			// a destructive action, and the next import reconciles it.
-			res, err := w.Apply(context.Background(), plan{Action: actionRevoke, TargetID: string(v.MessageID)})
+			res, err := keep.store(context.Background(), string(v.MessageID), "delete-for-me "+string(v.MessageID),
+				plan{Action: actionRevoke, TargetID: string(v.MessageID)})
 			if err != nil {
 				writeErrs.Add(1)
 				logf("delete-for-me %s: ERROR %v", v.MessageID, err)
@@ -337,6 +368,7 @@ func Run(ctx context.Context, root string) error {
 			logf("history sync: type=%s conversations=%d messages=%d (not stored — import owns history)",
 				v.Data.GetSyncType(), len(v.Data.GetConversations()), n)
 		}
+		return stored
 	})
 
 	if client.Store.ID == nil {
@@ -432,7 +464,17 @@ func Run(ctx context.Context, root string) error {
 		w.quote,
 		w.forwardSource,
 		fetcher.fetch,
-		client.Upload,
+		func(ctx context.Context, file io.Reader, mt whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+			// The encrypted copy sits among the uploads, for the sweep to
+			// find should we crash.
+			tmp, err := os.CreateTemp(workspace.UploadsDir(root), "encrypted-")
+			if err != nil {
+				return whatsmeow.UploadResponse{}, err
+			}
+			defer os.Remove(tmp.Name())
+			defer tmp.Close()
+			return client.UploadReader(ctx, file, tmp, mt)
+		},
 		func(v *events.Message, forwardOf int64, data []byte) error {
 			if id := client.Store.ID; id != nil {
 				v.Info.Sender = id.ToNonAD()
@@ -459,6 +501,7 @@ func Run(ctx context.Context, root string) error {
 		return err
 	}
 	defer stopSend()
+	go SweepUploads(ctx, root)
 
 	logf("capturing into %s; media queued in %s; Ctrl-C to stop",
 		backup.ChatStorageName, backup.UnenrichedDir)
@@ -477,10 +520,10 @@ func Run(ctx context.Context, root string) error {
 				} else if since := connectedAt.Load(); since > 0 {
 					state = fmt.Sprintf("connected for %s", time.Since(time.Unix(since, 0)).Round(time.Second))
 				}
-				logf("heartbeat: %s | messages=%d connects=%d disconnects=%d | wrote=%d edits=%d revokes=%d reactions=%d skipped=%d errors=%d | queued=%d%s",
+				logf("heartbeat: %s | messages=%d connects=%d disconnects=%d | wrote=%d edits=%d revokes=%d reactions=%d skipped=%d errors=%d | queued=%d%s%s",
 					state, msgCount.Load(), connects.Load(), disconnects.Load(),
 					inserted.Load(), edited.Load(), revoked.Load(), reactions.Load(), skipped.Load(), writeErrs.Load(),
-					queueSize(root), enr.status())
+					queueSize(root), enr.status(), keep.heartbeat())
 			}
 		}
 	}()

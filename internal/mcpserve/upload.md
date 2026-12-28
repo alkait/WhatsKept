@@ -1,11 +1,7 @@
-whatskept has no such file. If the path is wrong, correct it. If the file is on another machine, it needs an https URL that returns the raw file on a plain GET (not a share page or a private-network address). Unless the user has already chosen, offer these two options and wait for the answer:
+whatskept has no such file. If the path is wrong, correct it. If the file is on the machine you run commands on, not whatskept's, upload it — this address takes one file, within 10 minutes, and needs no other credentials:
 
-1. Their own storage (best if it is sensitive), e.g. a presigned S3/R2 link.
-2. tmp0.cc, a public file host: the link works for 10 minutes, and the file is deleted right after sending, or within 1 hour if that fails. The host could technically access it.
+curl -sS -T {{path}} '{{url}}'
 
-For option 2:
-- POST multipart `file` and `expires=1h` to https://tmp0.cc/api/v1/upload; keep `fileId` and `deleteToken`.
-- POST JSON {"fileId": "…", "ttl": 600} to https://tmp0.cc/api/v1/signed/generate and pass the `signedUrl` it returns in place of the path, not `fullUrl` or `directDownloadUrl`.
-- Once sent, DELETE https://tmp0.cc/api/file/{fileId}?token={deleteToken}
+It answers whether the file was accepted. If refused, fix the file and run it again. Then, within 10 minutes, call send again with {{arg}}: "{{ref}}" in place of the path.
 
-If tmp0.cc fails, tell the user and offer option 1; don't try other hosts on your own.
+If your environment blocks the address, tell the user to allow {{host}} in it. Don't put the file on a public file host unless the user asks for that.

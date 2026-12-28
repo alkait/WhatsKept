@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,10 +14,17 @@ import (
 	"go.mau.fi/whatsmeow"
 )
 
-func (f *fakeWire) upload(ctx context.Context, data []byte, mt whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+func (f *fakeWire) upload(ctx context.Context, file io.Reader, mt whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return whatsmeow.UploadResponse{}, err
+	}
 	f.uploads = append(f.uploads, data)
 	f.uploadTypes = append(f.uploadTypes, mt)
-	return fakeUpload(ctx, data, mt)
+	if f.onUpload != nil {
+		f.onUpload()
+	}
+	return fakeUpload(ctx, bytes.NewReader(data), mt)
 }
 
 // voiceFixture is a real 3-second mono Ogg Opus voice note.
@@ -52,7 +60,7 @@ func TestSendVoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	audio := voiceFixture(t)
-	sent, err := SendVoice(context.Background(), root, "+971500000001", audio, "IN1")
+	sent, err := SendVoice(context.Background(), root, "+971500000001", putUpload(t, root, audio), "IN1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +98,7 @@ func TestSendVoice(t *testing.T) {
 func TestSendVoiceRejects(t *testing.T) {
 	_, root, wire := sendFixture(t)
 	ctx := context.Background()
-	audio := voiceFixture(t)
+	audio := putUpload(t, root, voiceFixture(t))
 	for _, c := range []struct {
 		req  sendRequest
 		want string
@@ -98,15 +106,15 @@ func TestSendVoiceRejects(t *testing.T) {
 		{sendRequest{To: "+971500000001", Voice: audio, Text: "hi"}, "a voice note goes alone"},
 		{sendRequest{To: "+971500000001", Voice: audio, Forward: "X"}, "a voice note goes alone"},
 		{sendRequest{To: "+971500000001", Voice: audio, Mentions: []string{"+971500000002"}}, "a voice note goes alone"},
-		{sendRequest{To: "+971500000001", Voice: make([]byte, SendMaxBytes+1)}, "the audio is over 16 MiB"},
-		{sendRequest{To: "+971500000001", Voice: []byte("ID3 an mp3")}, "a voice note must be an Ogg Opus file, mono"},
+		{sendRequest{To: "+971500000001", Voice: putUpload(t, root, make([]byte, SendMaxBytes+1))}, "the file is over 16 MiB"},
+		{sendRequest{To: "+971500000001", Voice: putUpload(t, root, []byte("ID3 an mp3"))}, "a voice note must be an Ogg Opus file, mono"},
+		{sendRequest{To: "+971500000001", Voice: "GONE"}, "already sent"},
+		{sendRequest{To: "+971500000001", Voice: "../settings.json"}, "not an uploaded file"},
+		{sendRequest{To: "+971500000001", Voice: ".."}, "not an uploaded file"},
 	} {
 		if _, err := post[sendReply](ctx, root, "send", c.req); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("want %q, got %v", c.want, err)
 		}
-	}
-	if _, err := SendVoice(ctx, root, "+971500000001", nil, ""); err == nil || !strings.Contains(err.Error(), "empty") {
-		t.Errorf("empty audio: err = %v", err)
 	}
 	if len(wire.uploads) != 0 || len(wire.msgs) != 0 {
 		t.Errorf("sent something: uploads=%d msgs=%d", len(wire.uploads), len(wire.msgs))

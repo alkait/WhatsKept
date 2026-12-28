@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,44 @@ func fixture(t *testing.T, name string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// prepared is prepareMedia over file, with the bytes it makes of it.
+type prepared struct {
+	attachment
+	data []byte
+}
+
+// scratch is reused by every prepare of a test: there are thousands.
+func scratch(t *testing.T) *os.File {
+	t.Helper()
+	f, err := os.Create(filepath.Join(t.TempDir(), "file"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	return f
+}
+
+func prepare(t *testing.T, f *os.File, file []byte, gif bool, preview []byte) (p prepared, err error) {
+	t.Helper()
+	if err := f.Truncate(0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt(file, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if p.attachment, err = prepareMedia(f, gif, preview); err != nil {
+		return p, err
+	}
+	p.data, err = io.ReadAll(p.body)
+	if err == nil && int64(len(p.data)) != p.size {
+		t.Errorf("size says %d, body has %d", p.size, len(p.data))
+	}
+	return p, err
 }
 
 // photo is a w×h JPEG, its left half red and right half blue, with a
@@ -57,12 +96,13 @@ func photo(t *testing.T, w, h int, orientation byte) []byte {
 }
 
 func TestPrepareImage(t *testing.T) {
+	f := scratch(t)
 	// Upright: the picture's own bytes, less the metadata.
-	a, err := Media{File: photo(t, 400, 200, 1)}.prepare()
+	a, err := prepare(t, f, photo(t, 400, 200, 1), false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.mime != "image/jpeg" || a.width != 400 || a.height != 200 || a.video {
+	if a.mime != "image/jpeg" || a.width != 400 || a.height != 200 || a.kind != whatsmeow.MediaImage {
 		t.Errorf("%s %d×%d", a.mime, a.width, a.height)
 	}
 	if bytes.Contains(a.data, []byte("GPSPLACE")) || !bytes.Contains(a.data, []byte("COLOURS")) {
@@ -76,7 +116,7 @@ func TestPrepareImage(t *testing.T) {
 	// Each orientation: where the stored left (red) half is shown.
 	for o, red := range map[byte]image.Point{2: {90, 50}, 3: {90, 50}, 4: {10, 50},
 		5: {50, 10}, 6: {50, 10}, 7: {50, 90}, 8: {50, 90}} {
-		a, err := Media{File: photo(t, 400, 200, o)}.prepare()
+		a, err := prepare(t, f, photo(t, 400, 200, o), false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,22 +150,23 @@ func TestPrepareImage(t *testing.T) {
 	chunk = binary.BigEndian.AppendUint32(chunk, crc32.ChecksumIEEE(chunk[4:]))
 	b := buf.Bytes()
 	tagged := append(append(append([]byte{}, b[:33]...), chunk...), b[33:]...) // after the header chunk
-	a, err = Media{File: append(tagged, "GPSPLACE"...)}.prepare()
+	a, err = prepare(t, f, append(tagged, "GPSPLACE"...), false, nil)
 	if err != nil || a.mime != "image/png" || a.width != 30 || a.height != 20 || !bytes.Equal(a.data, b) {
 		t.Errorf("png: %s %d×%d, %d bytes, %v", a.mime, a.width, a.height, len(a.data), err)
 	}
 }
 
 func TestPrepareVideo(t *testing.T) {
+	f := scratch(t)
 	in := fixture(t, "video.mp4")
 	if !bytes.Contains(in, []byte("+25.2048")) {
 		t.Fatal("the fixture carries no place")
 	}
-	a, err := Media{File: in, Preview: photo(t, 400, 200, 6)}.prepare()
+	a, err := prepare(t, f, in, false, photo(t, 400, 200, 6))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !a.video || a.gif || a.width != 320 || a.height != 180 || a.seconds != 2 || len(a.data) != len(in) {
+	if a.kind != whatsmeow.MediaVideo || a.gif || a.width != 320 || a.height != 180 || a.seconds != 2 || len(a.data) != len(in) {
 		t.Errorf("%d×%d, %ds, %d bytes", a.width, a.height, a.seconds, len(a.data))
 	}
 	if bytes.Contains(a.data, []byte("+25.2048")) || bytes.Contains(a.data, []byte("SECRETTITLE")) {
@@ -139,7 +180,7 @@ func TestPrepareVideo(t *testing.T) {
 	if th, err := jpeg.DecodeConfig(bytes.NewReader(a.thumb)); err != nil || th.Width != 50 || th.Height != 100 {
 		t.Errorf("preview %+v, %v", th, err)
 	}
-	if a, err := (Media{File: fixture(t, "gif.mp4"), GIF: true}).prepare(); err != nil || !a.gif || a.seconds != 1 || a.thumb != nil {
+	if a, err := prepare(t, f, fixture(t, "gif.mp4"), true, nil); err != nil || !a.gif || a.seconds != 1 || a.thumb != nil {
 		t.Errorf("gif: %+v, %v", a.gif, err)
 	}
 
@@ -149,7 +190,7 @@ func TestPrepareVideo(t *testing.T) {
 	copy(turned[m:], make([]byte, 20))
 	binary.BigEndian.PutUint32(turned[m+4:], 1<<16)
 	binary.BigEndian.PutUint32(turned[m+12:], 0xffff0000)
-	if a, err := (Media{File: turned}).prepare(); err != nil || a.width != 180 || a.height != 320 {
+	if a, err := prepare(t, f, turned, false, nil); err != nil || a.width != 180 || a.height != 320 {
 		t.Errorf("turned: %d×%d, %v", a.width, a.height, err)
 	}
 }
@@ -162,28 +203,36 @@ func TestPrepareRejects(t *testing.T) {
 	huge := append([]byte{}, jpg...)
 	sof := bytes.Index(huge, []byte{0xff, 0xc0})
 	copy(huge[sof+5:], []byte{0xff, 0xff, 0xff, 0xff})
+	type media struct {
+		File, Preview []byte
+		GIF           bool
+	}
+	f := scratch(t)
 	for name, c := range map[string]struct {
-		m    Media
+		m    media
 		want string
 	}{
-		"gif file":        {Media{File: []byte("GIF89a...........")}, "can't play .gif"},
-		"a page":          {Media{File: []byte("<html>a share page</html>")}, "not a JPEG or PNG image, or an MP4"},
-		"iphone photo":    {Media{File: []byte("\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic")}, "not a JPEG or PNG"},
-		"hevc":            {Media{File: swap(video, "avc1", "hvc1")}, "H.264"},
-		"mov":             {Media{File: swap(video, "ftypisom", "ftypqt  ")}, "H.264"},
-		"4:4:4":           {Media{File: profile}, "H.264"},
-		"other sound":     {Media{File: swap(video, "mp4a", "ac-3")}, "AAC"},
-		"fragmented":      {Media{File: append(append([]byte{}, video...), "\x00\x00\x00\x08moof"...)}, "fragmented"},
-		"cut video":       {Media{File: video[:len(video)-10]}, "cut short"},
-		"cut image":       {Media{File: jpg[:200]}, "cut short"},
-		"huge image":      {Media{File: huge}, "resize it"},
-		"gif with sound":  {Media{File: video, GIF: true}, "no sound"},
-		"gif from image":  {Media{File: jpg, GIF: true}, "silent MP4"},
-		"image + preview": {Media{File: jpg, Preview: jpg}, "goes with a video"},
-		"video preview":   {Media{File: gif, Preview: gif}, "preview: not a JPEG"},
-		"too big":         {Media{File: make([]byte, SendMaxBytes+1)}, "over 16 MiB"},
+		"gif file":        {media{File: []byte("GIF89a...........")}, "can't play .gif"},
+		"a page":          {media{File: []byte("<html>a share page</html>")}, "not a JPEG or PNG image, or an MP4"},
+		"iphone photo":    {media{File: []byte("\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic")}, "not a JPEG or PNG"},
+		"hevc":            {media{File: swap(video, "avc1", "hvc1")}, "H.264"},
+		"mov":             {media{File: swap(video, "ftypisom", "ftypqt  ")}, "H.264"},
+		"4:4:4":           {media{File: profile}, "H.264"},
+		"other sound":     {media{File: swap(video, "mp4a", "ac-3")}, "AAC"},
+		"fragmented":      {media{File: append(append([]byte{}, video...), "\x00\x00\x00\x08moof"...)}, "fragmented"},
+		"cut video":       {media{File: video[:len(video)-10]}, "cut short"},
+		"cut image":       {media{File: jpg[:200]}, "cut short"},
+		"huge image":      {media{File: huge}, "resize it"},
+		"gif with sound":  {media{File: video, GIF: true}, "no sound"},
+		"gif from image":  {media{File: jpg, GIF: true}, "silent MP4"},
+		"image + preview": {media{File: jpg, Preview: jpg}, "goes with a video"},
+		"video preview":   {media{File: gif, Preview: gif}, "preview: not a JPEG"},
+		"big image":       {media{File: append(append([]byte{}, jpg...), make([]byte, SendMaxBytes)...)}, "over 16 MiB"},
+		"big gif":         {media{File: append(append([]byte{}, gif...), make([]byte, SendMaxBytes)...), GIF: true}, "GIF is over 16 MiB"},
+		"big video":       {media{File: append(append([]byte{}, video...), make([]byte, VideoMaxBytes)...)}, "over 90 MiB"},
+		"endless boxes":   {media{File: append(append([]byte{}, video...), bytes.Repeat([]byte("\x00\x00\x00\x08free"), 2000)...)}, "H.264"},
 	} {
-		if _, err := c.m.prepare(); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := prepare(t, f, c.m.File, c.m.GIF, c.m.Preview); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", name, err, c.want)
 		}
 	}
@@ -192,13 +241,14 @@ func TestPrepareRejects(t *testing.T) {
 // Damaged files are refused or sent, never a crash: every cut, and
 // every byte of the structure overwritten.
 func TestPrepareDamaged(t *testing.T) {
+	f := scratch(t)
 	for _, in := range [][]byte{photo(t, 16, 8, 6), fixture(t, "gif.mp4")} {
 		for i := range min(len(in), 3000) {
-			Media{File: in[:i]}.prepare()
+			prepare(t, f, in[:i], false, nil)
 			for _, v := range []byte{0x00, 0x7f, 0xff} {
 				b := append([]byte{}, in...)
 				b[i] = v
-				Media{File: b}.prepare()
+				prepare(t, f, b, false, nil)
 			}
 		}
 	}
@@ -212,14 +262,15 @@ func TestSendMedia(t *testing.T) {
 	if _, err := w.Apply(ctx, decide(dmEvent("IN1", "show me"), nil)); err != nil {
 		t.Fatal(err)
 	}
+	jpg := photo(t, 400, 200, 1)
 	for i, c := range []struct {
 		m    Media
 		typ  int
 		kind whatsmeow.MediaType
 	}{
-		{Media{File: photo(t, 400, 200, 1)}, 1, whatsmeow.MediaImage},
-		{Media{File: fixture(t, "video.mp4"), Preview: photo(t, 400, 200, 1)}, 2, whatsmeow.MediaVideo},
-		{Media{File: fixture(t, "gif.mp4"), GIF: true}, 11, whatsmeow.MediaVideo},
+		{Media{File: putUpload(t, root, jpg)}, 1, whatsmeow.MediaImage},
+		{Media{File: putUpload(t, root, fixture(t, "video.mp4")), Preview: putUpload(t, root, jpg)}, 2, whatsmeow.MediaVideo},
+		{Media{File: putUpload(t, root, fixture(t, "gif.mp4")), GIF: true}, 11, whatsmeow.MediaVideo},
 	} {
 		c.m.Caption, c.m.ReplyTo, c.m.Mentions = "look @971500000002", "IN1", []string{"+971500000002"}
 		sent, err := SendMedia(ctx, root, "+971500000001", c.m)
@@ -267,34 +318,14 @@ func TestSendMedia(t *testing.T) {
 	if _, err := SendMedia(ctx, root, "+971500000001", Media{}); err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Errorf("no file: %v", err)
 	}
-	for _, r := range []sendRequest{{To: "+971500000001", Media: []byte("x"), Forward: "IN1"},
-		{To: "+971500000001", Media: []byte("x"), Voice: []byte("x")}, {To: "+971500000001", Media: []byte("x")}} {
-		if _, err := post[sendReply](ctx, root, "send-media", r); err == nil {
+	junk := putUpload(t, root, []byte("x"))
+	for _, r := range []sendRequest{{To: "+971500000001", Media: junk, Forward: "IN1"},
+		{To: "+971500000001", Media: junk, Voice: junk}, {To: "+971500000001", Media: junk}} {
+		if _, err := post[sendReply](ctx, root, sendFileOp, r); err == nil {
 			t.Errorf("%+v: sent", r)
 		}
 	}
 	if len(wire.msgs) != 3 {
 		t.Errorf("sent %d messages", len(wire.msgs))
-	}
-}
-
-func TestReadMedia(t *testing.T) {
-	dir := t.TempDir()
-	for name, c := range map[string]struct {
-		data []byte
-		want string
-	}{
-		"ok.jpg": {photo(t, 16, 8, 1), ""}, "ok.mp4": {fixture(t, "gif.mp4"), ""},
-		"a.gif": {[]byte("GIF89a"), "a.gif: WhatsApp can't play"}, "a.txt": {[]byte("hello"), "a.txt: not a JPEG"},
-		"big.mp4": {make([]byte, SendMaxBytes+1), "is over 16 MiB"},
-	} {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, c.data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		_, err := ReadMedia(context.Background(), path)
-		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s: err = %v, want %q", name, err, c.want)
-		}
 	}
 }

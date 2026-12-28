@@ -20,6 +20,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"whatskept/internal/workspace"
+
+	"whatskept/internal/chatdb"
 )
 
 // fakeWire stands in for the WhatsApp connection: it remembers what it
@@ -53,6 +55,8 @@ type fakeWire struct {
 	// upload remembers the files it uploaded, and as what.
 	uploads     [][]byte
 	uploadTypes []whatsmeow.MediaType
+	onUpload    func()                // runs at the end of each upload
+	onDeliver   func(context.Context) // runs before each message goes out
 }
 
 // listOps is the endpoint's list operations over w, with this wire
@@ -122,9 +126,12 @@ func (f *fakeWire) isLID(_ context.Context, lid types.JID) bool {
 	return lid.String() == "110000000002@lid"
 }
 
-func (f *fakeWire) deliver(_ context.Context, to types.JID, msg *waE2E.Message) (types.MessageID, time.Time, error) {
+func (f *fakeWire) deliver(ctx context.Context, to types.JID, msg *waE2E.Message) (types.MessageID, time.Time, error) {
 	if f.err != nil {
 		return "", time.Time{}, f.err
+	}
+	if f.onDeliver != nil {
+		f.onDeliver(ctx)
 	}
 	text, _ := textOf(msg)
 	f.sent = append(f.sent, to.String()+" "+text)
@@ -295,7 +302,7 @@ func TestSendReplyQuotesMedia(t *testing.T) {
 	if _, err := w.Apply(context.Background(), decide(dmEvent("IN1", "hello"), nil)); err != nil {
 		t.Fatal(err)
 	}
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +333,7 @@ func TestSendReplyRejectsBadTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	db, err := openRW(w.dbPath)
+	db, err := chatdb.Open(w.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
