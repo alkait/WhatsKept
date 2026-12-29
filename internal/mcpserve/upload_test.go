@@ -29,7 +29,7 @@ func (h withHeader) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-var uploadCommand = regexp.MustCompile(`curl -sS -T '(.*)' '(.*)'\n(?s:.*)with (\w+): "(upload:\w+)"`)
+var uploadCommand = regexp.MustCompile(`curl -sS -T '(.*)' '(.*)'\n(?s:.*)with (\w+): "(upload:[^"]+)"`)
 
 // An agent on another machine: it asks to send a file whatskept doesn't
 // have, uploads it to the address in the error, and sends it.
@@ -129,6 +129,32 @@ func TestUpload(t *testing.T) {
 	put(ts.URL+m[2][strings.Index(m[2], uploadPath):], fixture("image.jpg"))
 	if res := call(t, sess, "send", map[string]any{"to": "+971501111111", "media_file": video, "preview_file": m[4]}, nil); res.IsError || waiting() != 0 {
 		t.Errorf("with preview: %q, %d waiting", errText(res), waiting())
+	}
+
+	// A document's reference carries its filename; without it, one must be given.
+	for _, keep := range []bool{true, false} {
+		durl, ref := ask("document_file", "/home/agent/the budget.xlsx")
+		id, name, _ := strings.Cut(ref, "/")
+		if name != "the budget.xlsx" {
+			t.Fatalf("reference %q", ref)
+		}
+		if code, body := put(durl, nil); code != 422 || !strings.Contains(body, "empty") {
+			t.Errorf("empty document: %d %q", code, body)
+		}
+		if code, body := put(durl, []byte("PK")); code != 200 || !strings.Contains(body, id+"/<filename>") {
+			t.Fatalf("document: %d %q", code, body)
+		}
+		args := map[string]any{"to": "+971501111111", "document_file": ref}
+		if !keep {
+			args["document_file"] = id
+			if res := call(t, sess, "send", args, nil); !strings.Contains(errText(res), "needs a filename") || waiting() != 1 {
+				t.Errorf("no filename: %q, %d waiting", errText(res), waiting())
+			}
+			args["file_name"] = "b.xlsx"
+		}
+		if res := call(t, sess, "send", args, nil); res.IsError || waiting() != 0 {
+			t.Errorf("document: %q, %d waiting", errText(res), waiting())
+		}
 	}
 
 	// What must not work.

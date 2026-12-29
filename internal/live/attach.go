@@ -74,6 +74,8 @@ type attachment struct {
 	width, height uint32
 	seconds       uint32
 	thumb         []byte // JPEG
+	name          string // a document's filename
+	pages         uint32 // a PDF's
 }
 
 // prepareMedia checks a file and strips its metadata — a video's in
@@ -131,9 +133,12 @@ func prepareVideo(f *os.File, gif bool, preview []byte) (attachment, error) {
 	return a, nil
 }
 
-// toQueue reads the file for the enrichment queue; nil for a video that
-// is recorded without it.
+// toQueue reads the file for the enrichment queue; nil for a video or
+// document that is recorded without it.
 func (a attachment) toQueue() ([]byte, error) {
+	if a.kind == whatsmeow.MediaDocument && !isPDFDocument(a.name, a.mime) {
+		return nil, nil
+	}
 	if a.kind == whatsmeow.MediaVideo && !a.gif && videoTooBig(uint64(a.size), a.seconds) {
 		return nil, nil
 	}
@@ -358,6 +363,8 @@ func (a attachment) message(caption string, up whatsmeow.UploadResponse, info *w
 	switch a.kind {
 	case whatsmeow.MediaAudio:
 		return voiceMessage(a, up, info)
+	case whatsmeow.MediaDocument:
+		return documentMessage(a, caption, up, info)
 	case whatsmeow.MediaVideo:
 		return &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
 			URL: &up.URL, DirectPath: &up.DirectPath, MediaKey: up.MediaKey,

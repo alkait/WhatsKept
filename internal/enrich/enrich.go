@@ -1,6 +1,7 @@
 package enrich
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -284,6 +285,9 @@ func Run(ctx context.Context, opts Options) (Stats, error) {
 			_ = os.Remove(res.it.path)
 			ks.Orphaned++
 			al.line("%s %d orphaned (%v)", res.it.kind, res.it.rowid, res.err)
+		case errors.Is(res.err, ErrNotPDF):
+			_ = os.Remove(res.it.path)
+			al.line("%s %d skipped (not a PDF; file removed)", res.it.kind, res.it.rowid)
 		case res.err == nil:
 			_ = os.Remove(res.it.path)
 			ks.Enriched++
@@ -371,6 +375,9 @@ func (s *Stats) kind(k string) *KindStats {
 // was deleted, or the other enricher finished it first.
 var ErrGone = errors.New("message deleted, or file already enriched")
 
+// ErrNotPDF reports a queued document there is no text to extract from.
+var ErrNotPDF = errors.New("not a PDF")
+
 // save wraps the write of an item's text. The message may have been
 // deleted during the API call; its text must not outlive it.
 func (it item) save(insert func(*sql.Tx) error) func(context.Context, *sql.DB) error {
@@ -438,6 +445,9 @@ func process(ctx context.Context, c *Client, it item) outcome {
 			return err
 		})}
 	default: // documents
+		if !bytes.HasPrefix(data, []byte("%PDF")) {
+			return outcome{it: it, err: ErrNotPDF}
+		}
 		res, cost, err := extractDocument(ctx, c, filepath.Base(it.path), data)
 		if err != nil {
 			return outcome{it: it, costUSD: cost, err: err}

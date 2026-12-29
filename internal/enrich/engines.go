@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 
@@ -333,8 +334,11 @@ func stripPDFNoise(s string) string {
 
 // docPageCount returns the PDF's page count, or 0 if unreadable —
 // metadata only, never the gate on extraction.
-func docPageCount(pdf []byte) int {
-	n, err := api.PageCount(bytes.NewReader(pdf), model.NewDefaultConfiguration())
+func docPageCount(pdf []byte) int { return PageCount(bytes.NewReader(pdf)) }
+
+// PageCount is docPageCount for a PDF that need not be in memory.
+func PageCount(pdf io.ReadSeeker) int {
+	n, err := api.PageCount(pdf, model.NewDefaultConfiguration())
 	if err != nil {
 		return 0
 	}

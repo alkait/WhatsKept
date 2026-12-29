@@ -377,6 +377,57 @@ func TestApplyGIFQueued(t *testing.T) {
 	}
 }
 
+// TestApplyDocument: only a PDF is downloaded; any other document is
+// recorded, searchable by name, without its file.
+func TestApplyDocument(t *testing.T) {
+	for _, c := range []struct {
+		name, mime string
+		download   bool
+	}{
+		{"Lease.PDF", "", true},
+		{"", "application/pdf", true},
+		{"budget.docx", "application/octet-stream", false},
+		{"", "application/zip", false},
+	} {
+		t.Run(c.name+" "+c.mime, func(t *testing.T) {
+			w, _ := newTestWriter(t)
+			downloads := 0
+			w.download = func(context.Context, downloadable) ([]byte, error) {
+				downloads++
+				return []byte("%PDF-1.4"), nil
+			}
+			v := imageEvent("DOC1", "")
+			v.Message = &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{
+				FileName: proto.String(c.name), Mimetype: proto.String(c.mime),
+				Caption: proto.String("as agreed"), MediaKey: make([]byte, 32),
+				DirectPath: proto.String("/x"), FileLength: proto.Uint64(8)}}
+			res, err := w.Apply(context.Background(), decide(v, nil))
+			if err != nil || res.Action != actionInsert {
+				t.Fatalf("%+v, %v", res, err)
+			}
+			if (downloads == 1) != c.download || (res.MediaPath != "") != c.download {
+				t.Errorf("downloads = %d, file = %q, want downloaded %v", downloads, res.MediaPath, c.download)
+			}
+			var name, caption string
+			var size, key int
+			if err := queryDB(t, w, `SELECT COALESCE(ZAUTHORNAME,''), ZTITLE, ZFILESIZE, length(ZMEDIAKEY)
+				FROM ZWAMEDIAITEM WHERE ZMESSAGE = ?`, res.PK).Scan(&name, &caption, &size, &key); err != nil {
+				t.Fatal(err)
+			}
+			if name != c.name || caption != "as agreed" || size != 8 || key == 0 {
+				t.Errorf("name=%q caption=%q size=%d key=%d bytes", name, caption, size, key)
+			}
+			if c.name != "" {
+				var n int
+				if err := queryDB(t, w, `SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH ?`,
+					`"`+c.name+`"`).Scan(&n); err != nil || n != 1 {
+					t.Errorf("search by name: %d hits, %v", n, err)
+				}
+			}
+		})
+	}
+}
+
 func TestApplyVideo(t *testing.T) {
 	cases := []struct {
 		name       string

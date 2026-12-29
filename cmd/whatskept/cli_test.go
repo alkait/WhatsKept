@@ -754,6 +754,59 @@ func TestCLISendMedia(t *testing.T) {
 	}
 }
 
+func TestCLISendDocument(t *testing.T) {
+	dir := sendWorkspace(t)
+	doc := filepath.Join(t.TempDir(), "budget.xlsx")
+	if err := os.WriteFile(doc, []byte("PK\x03\x04"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, backup.ChatStorageName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for i, c := range []struct {
+		name string
+		args []string
+	}{
+		{"budget.xlsx", nil},
+		{"Budget 2027.xlsx", []string{"--name", "Budget 2027.xlsx", "--caption", "for @971500000001",
+			"--mention", "+971500000001", "--reply-to", "FAKE1"}},
+	} {
+		id := fmt.Sprintf("FAKE%d", i+1)
+		code, stdout, stderr := run(t, dir, append([]string{"send", "+971500000001", "--document", doc}, c.args...)...)
+		if code != 0 || !strings.HasPrefix(stdout, "sent id="+id+" ") || stderr != "" {
+			t.Fatalf("%v: exit %d, stdout = %q, stderr = %q", c.args, code, stdout, stderr)
+		}
+		var name string
+		if err := db.QueryRow(`SELECT mi.ZAUTHORNAME FROM ZWAMESSAGE m JOIN ZWAMEDIAITEM mi ON mi.ZMESSAGE = m.Z_PK
+			WHERE m.ZSTANZAID = ? AND m.ZMESSAGETYPE = 8`, id).Scan(&name); err != nil || name != c.name {
+			t.Errorf("%v: name = %q, %v", c.args, name, err)
+		}
+	}
+	for _, c := range []struct {
+		code int
+		want string
+		args []string
+	}{
+		{1, "no such file", []string{"--document", "missing.pdf"}},
+		{1, "needs a filename", []string{"--document", doc, "--name", "a/b"}},
+		{2, "send requires", []string{"--document"}},
+		{2, "send requires", []string{"--document", doc, "--name"}},
+		{2, "send requires", []string{"--document", doc, "--gif"}},
+		{2, "send requires", []string{"--document", doc, "--preview", "a.jpg"}},
+		{2, "send requires", []string{"--media", "a.jpg", "--name", "b.jpg"}},
+	} {
+		code, stdout, stderr := run(t, dir, append([]string{"send", "+971500000001"}, c.args...)...)
+		if code != c.code || stdout != "" || !strings.Contains(stderr, c.want) {
+			t.Errorf("%v: exit %d, stdout = %q, stderr = %q", c.args, code, stdout, stderr)
+		}
+	}
+	if left, err := os.ReadDir(filepath.Join(dir, ".whatskept", "uploads")); err != nil || len(left) != 0 {
+		t.Errorf("uploads: %v, %v", left, err)
+	}
+}
+
 func TestCLISendRejectsBadChat(t *testing.T) {
 	dir := sendWorkspace(t)
 	code, stdout, stderr := run(t, dir, "send", "Sarah", "hi")

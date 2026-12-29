@@ -287,11 +287,11 @@ func forwardMessage(src forwardSource, directPath string, fileSHA256 []byte) *wa
 			FileEncSHA256: m.FileEncSHA256, FileSHA256: fileSHA256, FileLength: &m.Size,
 			Mimetype: &m.Mimetype, Seconds: &m.Seconds, PTT: proto.Bool(true), ContextInfo: ci}}
 	default:
-		return &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{
+		return wrapDocument(&waE2E.DocumentMessage{
 			URL: url, DirectPath: &directPath, MediaKey: m.MediaKey, MediaKeyTimestamp: &m.KeyTimestamp,
 			FileEncSHA256: m.FileEncSHA256, FileSHA256: fileSHA256, FileLength: &m.Size,
 			Mimetype: &m.Mimetype, FileName: nilIfEmpty(m.FileName), Title: nilIfEmpty(m.FileName),
-			Caption: nilIfEmpty(m.Caption), ContextInfo: ci}}
+			Caption: nilIfEmpty(m.Caption), ContextInfo: ci})
 	}
 }
 

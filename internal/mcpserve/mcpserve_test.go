@@ -507,10 +507,30 @@ func TestSend(t *testing.T) {
 	if sent.Warning != "" || len(out.Rows) != 1 || out.Rows[0][0] != "gif" || out.Rows[0][1] != float64(1) {
 		t.Errorf("gif: warning %q, rows = %v", sent.Warning, out.Rows)
 	}
+	// A document goes under its own name, or the one given.
+	for want, args := range map[string]map[string]any{
+		"song.mp3":   {"document_file": song, "text": "the demo", "reply_to": "s1"},
+		"Anthem.mp3": {"document_file": song, "file_name": "Anthem.mp3"},
+	} {
+		args["to"] = "+971501111111"
+		if res := call(t, sess, "send", args, &sent); res.IsError || sent.Warning != "" {
+			t.Fatalf("document: %q, %+v", errText(res), sent)
+		}
+		call(t, sess, "query", map[string]any{"sql": "SELECT mi.ZAUTHORNAME FROM ZWAMESSAGE m JOIN ZWAMEDIAITEM mi ON mi.ZMESSAGE = m.Z_PK " +
+			"WHERE m.ZMESSAGETYPE = 8 AND m.ZSTANZAID = '" + sent.ID + "'"}, &out)
+		if len(out.Rows) != 1 || out.Rows[0][0] != want {
+			t.Errorf("document rows = %v, want %s", out.Rows, want)
+		}
+	}
 	for _, c := range []struct {
 		args map[string]any
 		want string
 	}{
+		{map[string]any{"to": "+971501111111", "document_file": song, "forward": "s1"}, "only one of"},
+		{map[string]any{"to": "+971501111111", "document_file": song, "media_file": gif}, "only one of"},
+		{map[string]any{"to": "+971501111111", "document_file": song, "voice_file": voice}, "only one of"},
+		{map[string]any{"to": "+971501111111", "document_file": song + ".missing"}, "absolute path on this machine"},
+		{map[string]any{"to": "+971501111111", "text": "hi", "file_name": "a.pdf"}, "goes with document_file"},
 		{map[string]any{"to": "+971501111111", "voice_file": voice, "text": "hi"}, "a voice note goes alone"},
 		{map[string]any{"to": "+971501111111", "voice_file": "note.ogg"}, "must be an absolute path, an https URL or an upload"},
 		{map[string]any{"to": "+971501111111", "voice_file": "http://example.com/note.ogg"}, "must be https"},

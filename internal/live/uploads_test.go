@@ -22,7 +22,7 @@ import (
 func putUpload(t *testing.T, root string, data []byte) string {
 	t.Helper()
 	name := rand.Text()
-	err := storeUpload(root, name, "file", bytes.NewReader(data), fileKind{
+	err := storeUpload(root, name, "file", bytes.NewReader(data), FileKind{
 		func([]byte) (int64, error) { return 128 << 20, nil }, func(*os.File) error { return nil }})
 	if err != nil {
 		t.Fatal(err)

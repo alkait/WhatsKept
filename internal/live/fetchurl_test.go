@@ -54,7 +54,7 @@ func TestFetchURL(t *testing.T) {
 	fetch := func(ctx context.Context, url string) (got []byte, err error) {
 		err = fetchURL(ctx, client, url, func(name string, r io.Reader) error {
 			const up = "NOTE"
-			if err := storeUpload(root, up, name, r, voiceKind); err != nil {
+			if err := storeUpload(root, up, name, r, VoiceKind); err != nil {
 				return err
 			}
 			defer Drop(root, up)

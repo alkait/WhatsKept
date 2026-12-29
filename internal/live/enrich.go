@@ -203,6 +203,9 @@ func (e *enricher) sweep(ctx context.Context) {
 		case errors.Is(out.Err, enrich.ErrGone):
 			_ = os.Remove(it.Path)
 			al.Line("%s %d orphaned (%v)", it.Kind, it.Rowid, out.Err)
+		case errors.Is(out.Err, enrich.ErrNotPDF):
+			_ = os.Remove(it.Path)
+			al.Line("%s %d skipped (not a PDF; file removed)", it.Kind, it.Rowid)
 		case out.Err == nil:
 			_ = os.Remove(it.Path)
 			if err := chatdb.Write(ctx, db, func(tx *sql.Tx) error { return refreshFTSRow(tx, it.Rowid) }); err != nil {

@@ -24,7 +24,8 @@ package live
 // Stickers and GIFs are small and go through image enrichment. A GIF is
 // a video message with GifPlayback set, which a backup records as
 // ZMESSAGETYPE 11. Video is the storage hog, so one is only downloaded
-// when enrichment can take it; a longer one gets a row and no file.
+// when enrichment can take it; a longer one gets a row and no file, as
+// does a document that isn't a PDF.
 
 import (
 	"fmt"
@@ -158,9 +159,8 @@ func classifyMedia(msg *waE2E.Message, chat types.JID) *mediaPlan {
 		doc := msg.GetDocumentMessage()
 		// The extension comes from the sender's own filename so
 		// ZMEDIALOCALPATH — and therefore wa_document.ext — matches what
-		// a backup would record. Only PDFs get text extracted later, but
-		// every document is downloaded: the blob expires, the filename
-		// does not.
+		// a backup would record. Only PDFs get text extracted, so only
+		// they are downloaded.
 		ext := strings.ToLower(filepath.Ext(doc.GetFileName()))
 		if ext == "" {
 			ext = ".bin"
@@ -171,9 +171,16 @@ func classifyMedia(msg *waE2E.Message, chat types.JID) *mediaPlan {
 			Size:     doc.GetFileLength(),
 			Mimetype: doc.GetMimetype(),
 			KeyTime:  doc.GetMediaKeyTimestamp(),
+			RowOnly:  !isPDFDocument(doc.GetFileName(), doc.GetMimetype()),
 		})
 	}
 	return nil
+}
+
+// isPDFDocument tells the documents enrichment can read; some come
+// without a filename.
+func isPDFDocument(name, mime string) bool {
+	return strings.EqualFold(filepath.Ext(name), ".pdf") || mime == "application/pdf"
 }
 
 // newMediaPlan fills in the fields common to every kind, so each case

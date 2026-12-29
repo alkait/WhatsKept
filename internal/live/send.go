@@ -78,6 +78,10 @@ type sendRequest struct {
 	Media   string `json:"media_upload,omitempty"`
 	GIF     bool   `json:"gif,omitempty"`
 	Preview string `json:"preview_upload,omitempty"`
+	// Document is a file to send as a document called FileName; Text is
+	// then its caption.
+	Document string `json:"document_upload,omitempty"`
+	FileName string `json:"file_name,omitempty"`
 }
 
 type sendReply struct {
@@ -254,6 +258,10 @@ func findMember(members []types.GroupParticipant, cands []types.JID) (types.Grou
 // sentEvent is the message event WhatsApp would have delivered had the
 // send come from another of the user's devices.
 func sentEvent(to types.JID, id types.MessageID, ts time.Time, msg *waE2E.Message) *events.Message {
+	// As it does, take a captioned document out of its wrapper.
+	if inner := msg.GetDocumentWithCaptionMessage().GetMessage(); inner != nil {
+		msg = inner
+	}
 	v := &events.Message{Message: msg}
 	v.Info.ID = id
 	v.Info.Chat = to
@@ -268,7 +276,12 @@ func sentEvent(to types.JID, id types.MessageID, ts time.Time, msg *waE2E.Messag
 // an attachment we uploaded ourselves, stored instead of downloaded.
 type recordFunc func(v *events.Message, forwardOf int64, data []byte) error
 
-const sendFileOp = "send-file"
+// Operations of their own, so a live from before them refuses the request
+// rather than sending the caption without the file.
+const (
+	sendFileOp     = "send-file"
+	sendDocumentOp = "send-document"
+)
 
 // prepareFile readies the file a request names, if it names one: the
 // zero attachment has no body. done closes it.
@@ -280,6 +293,17 @@ func prepareFile(root string, req sendRequest) (a attachment, done func(), err e
 			a, err = prepareVoice(b)
 		}
 		return a, done, err
+	}
+	if req.Document != "" {
+		f, err := openUpload(root, req.Document)
+		if err != nil {
+			return a, done, err
+		}
+		if a, err = prepareDocument(f, req.FileName); err != nil {
+			f.Close()
+			return a, done, err
+		}
+		return a, func() { f.Close() }, nil
 	}
 	if req.Media == "" {
 		return a, done, nil
@@ -337,11 +361,15 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 			reply(http.StatusBadRequest, sendReply{Error: "a voice note goes alone — no text, forward or mentions with it (reply_to is fine)"})
 			return
 		}
-		if req.Media != "" && req.Forward != "" {
+		if req.Document != "" && (req.Media != "" || req.Voice != "") {
+			reply(http.StatusBadRequest, sendReply{Error: "send one file at a time"})
+			return
+		}
+		if (req.Media != "" || req.Document != "") && req.Forward != "" {
 			reply(http.StatusBadRequest, sendReply{Error: "send a file or forward a message, not both"})
 			return
 		}
-		if req.Media == "" && req.Forward == "" && req.Voice == "" && strings.TrimSpace(req.Text) == "" {
+		if req.Media == "" && req.Document == "" && req.Forward == "" && req.Voice == "" && strings.TrimSpace(req.Text) == "" {
 			reply(http.StatusBadRequest, sendReply{Error: "empty message text"})
 			return
 		}
@@ -355,7 +383,7 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 		defer func() {
 			done()
 			if used {
-				Drop(root, req.Voice, req.Media, req.Preview)
+				Drop(root, req.Voice, req.Media, req.Preview, req.Document)
 			}
 		}()
 
@@ -448,9 +476,8 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 		reply(http.StatusOK, out)
 	}
 	mux.HandleFunc("POST /"+token+"/send", send)
-	// A name of its own, so a live from before uploads refuses the
-	// request rather than sending the caption without the file.
 	mux.HandleFunc("POST /"+token+"/"+sendFileOp, send)
+	mux.HandleFunc("POST /"+token+"/"+sendDocumentOp, send)
 	mux.HandleFunc("POST /"+token+"/archive", func(rw http.ResponseWriter, r *http.Request) {
 		reply := func(status int, v archiveReply) { writeJSON(rw, status, v) }
 		var req archiveRequest
@@ -653,6 +680,14 @@ func SendMedia(ctx context.Context, root, to string, m Media) (Sent, error) {
 	return r.Sent, err
 }
 
+// SendDocument asks the running live to send a file to chat `to` as a
+// document.
+func SendDocument(ctx context.Context, root, to string, d Document) (Sent, error) {
+	r, err := post[sendReply](ctx, root, sendDocumentOp, sendRequest{To: to, Text: d.Caption, ReplyTo: d.ReplyTo,
+		Mentions: d.Mentions, Document: d.File, FileName: d.Name})
+	return r.Sent, err
+}
+
 // Forward asks the running live to forward the message with the given
 // stanza ID, from any chat, to chat `to`.
 func Forward(ctx context.Context, root, to, stanzaID string) (Sent, error) {
@@ -702,7 +737,7 @@ func post[R interface{ errText() string }](ctx context.Context, root, op string,
 	// live answers sooner: it limits the preparation, the send, and the
 	// recording, which may wait behind another message's.
 	timeout := 2*sendTimeout + 2*storeWait + 20*time.Second
-	if op == sendFileOp {
+	if op == sendFileOp || op == sendDocumentOp {
 		timeout += transferTime(VideoMaxBytes)
 	}
 	client := &http.Client{Timeout: timeout}

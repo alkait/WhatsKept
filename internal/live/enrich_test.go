@@ -132,6 +132,31 @@ func TestSweepEnrichesOnlyLiveCaptures(t *testing.T) {
 	}
 }
 
+// TestSweepSkipsNonPDF: a captured document that only claims to be a PDF
+// leaves the queue without an API call.
+func TestSweepSkipsNonPDF(t *testing.T) {
+	w, e, root := enrichFixture(t)
+	client, calls := fakeOpenRouter(t, 200, imageOK)
+	e.c = client
+	e.sweep(context.Background()) // the fixture's image
+	before := calls.Load()
+
+	v := imageEvent("FAKEPDF", "")
+	v.Message = &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{
+		FileName: proto.String("fake.pdf"), DirectPath: proto.String("/x")}}
+	res, err := w.Apply(context.Background(), decide(v, nil))
+	if err != nil || res.MediaPath == "" {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	e.sweep(context.Background())
+	if _, err := os.Stat(filepath.Join(root, res.MediaPath)); !os.IsNotExist(err) {
+		t.Errorf("file still queued: %v", err)
+	}
+	if calls.Load() != before || e.failed != 0 {
+		t.Errorf("calls = %d, want %d; failed = %d", calls.Load(), before, e.failed)
+	}
+}
+
 func TestSweepQuarantinesPermanentFailure(t *testing.T) {
 	w, e, root := enrichFixture(t)
 	client, _ := fakeOpenRouter(t, 400, `{"error":{"code":400,"message":"bad image"}}`)

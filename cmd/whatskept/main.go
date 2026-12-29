@@ -36,6 +36,11 @@ Usage:
                                      [--caption <text>] [--reply-to <stanza-id>] [--mention <phone|jid>]…
                                      [--gif] plays a silent MP4 as a GIF, at most 16 MiB
                                      [--preview <image>] the still shown before a video is downloaded
+  whatskept send <chat> --document <file|https-url>
+                                     send any file as a document, at most 90 MiB, exactly as it is
+                                     (metadata included); a URL must download the file directly
+                                     [--name <filename>] what the recipient sees (default: the file's own)
+                                     [--caption <text>] [--reply-to <stanza-id>] [--mention <phone|jid>]…
   whatskept send <chat> --forward <stanza-id>
                                      forward a message (text, image, voice note, document) to a chat
   whatskept archive <chat>           archive a chat through the running live
@@ -107,7 +112,7 @@ func main() {
 	case "send":
 		o, ok := sendArgs(os.Args[2:])
 		if !ok {
-			fmt.Fprint(os.Stderr, "send requires a chat (phone number or JID) and the message text, then optionally --reply-to <stanza-id> and any number of --mention <phone|jid>; or a chat, --voice <ogg-opus-file|https-url> and optionally --reply-to <stanza-id>; or a chat, --media <file|https-url> and optionally --caption <text>, --gif, --preview <image>, --reply-to <stanza-id> and any number of --mention <phone|jid>; or a chat and --forward <stanza-id>\n\n"+usage)
+			fmt.Fprint(os.Stderr, "send requires a chat (phone number or JID) and the message text, then optionally --reply-to <stanza-id> and any number of --mention <phone|jid>; or a chat, --voice <ogg-opus-file|https-url> and optionally --reply-to <stanza-id>; or a chat, --media <file|https-url> and optionally --caption <text>, --gif, --preview <image>, --reply-to <stanza-id> and any number of --mention <phone|jid>; or a chat, --document <file|https-url> and optionally --name <filename>, --caption <text>, --reply-to <stanza-id> and any number of --mention <phone|jid>; or a chat and --forward <stanza-id>\n\n"+usage)
 			os.Exit(2)
 		}
 		if err := runSend(o); err != nil {

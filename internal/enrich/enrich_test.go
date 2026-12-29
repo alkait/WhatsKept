@@ -66,7 +66,11 @@ func writeWorkspace(t *testing.T, rowids ...int64) string {
 func writeQueued(t *testing.T, root, kindDir, name string) string {
 	t.Helper()
 	path := filepath.Join(root, ".unenriched", kindDir, name)
-	if err := os.WriteFile(path, []byte("bytes"), 0o644); err != nil {
+	data := "bytes"
+	if filepath.Ext(name) == ".pdf" {
+		data = "%PDF-1.4"
+	}
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -522,6 +526,35 @@ func TestRunWaitsForLock(t *testing.T) {
 		}})
 	if err != nil || stats.Voice.Enriched != 1 || stats.FTSRows != 1 {
 		t.Errorf("stats = %+v, %v", stats, err)
+	}
+}
+
+// TestRunSkipsNonPDFs: a document that isn't a PDF, whatever its name,
+// leaves the queue without an API call.
+func TestRunSkipsNonPDFs(t *testing.T) {
+	root := writeWorkspace(t, 1, 2, 3)
+	docx := writeQueued(t, root, "documents", "1.docx")
+	fake := writeQueued(t, root, "documents", "2.pdf")
+	if err := os.WriteFile(fake, []byte("PK\x03\x04"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeQueued(t, root, "documents", "3.pdf")
+	var calls atomic.Int64
+	c, _ := newTestClient(t, 200, perModel(&calls))
+	stats, err := run(t, root, c, 1, false)
+	if err != nil || !stats.Drained() || stats.Documents.Enriched != 1 {
+		t.Errorf("stats = %+v, %v", stats, err)
+	}
+	if calls.Load() != 1 {
+		t.Errorf("%d calls, want 1 for the real PDF", calls.Load())
+	}
+	for _, p := range []string{docx, fake} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s should be deleted", p)
+		}
+	}
+	if n := strings.Count(readLog(t, root), "skipped (not a PDF"); n != 2 {
+		t.Errorf("%d skips logged, want 2", n)
 	}
 }
 

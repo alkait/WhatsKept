@@ -44,6 +44,12 @@ settings:
   Place and device metadata is stripped first; `--gif` plays a silent
   MP4 as a GIF, which is what WhatsApp's GIFs are; `--preview` is the
   still shown before a video is downloaded.
+  `whatskept send <chat> --document <file|https-url> [--name <filename>] [--caption <text>]`
+  (plus `--reply-to` and `--mention`) sends any file up to 90 MiB as a
+  document, byte for byte, metadata included, under the filename given
+  or its own; a URL that gives a web page is refused unless it is named
+  `.html`. Only a PDF's text is enriched: any other document, sent or
+  received, is recorded without its file.
   `whatskept send <chat> --forward <stanza-id>` forwards a message from
   any chat instead — attachments by their stored download details, the
   phone re-uploading any the CDN has dropped. The hand-off is a
@@ -67,7 +73,8 @@ settings:
   beside the database. To send a file from another machine, `send`
   answers a path it can't find with a one-time address
   (`/mcp/upload/<ticket>`, signed, 10 minutes, one file, checked on
-  arrival); the agent PUTs the file there and names it `upload:<id>`.
+  arrival); the agent PUTs the file there and names it `upload:<id>`
+  (`upload:<id>/<filename>` for a document).
   Every tool result ends with the serving version, plus a notice for
   the agent to pass on when the call came from an older tool list
   (each tool carries a required `tools_version` argument naming the

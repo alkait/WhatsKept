@@ -86,7 +86,8 @@ func importedMedia(t *testing.T, w *Writer) {
 			(56, 1, 0, 14, '971500000001@s.whatsapp.net', 'GONE'),
 			(57, 1, 0, 2, '971500000001@s.whatsapp.net', 'VIDEO'),
 			(58, 1, 0, 11, '971500000001@s.whatsapp.net', 'GIF'),
-			(59, 1, 0, 15, '971500000001@s.whatsapp.net', 'STICKER');
+			(59, 1, 0, 15, '971500000001@s.whatsapp.net', 'STICKER'),
+			(60, 1, 0, 8, '971500000001@s.whatsapp.net', 'CAPTIONED');
 		INSERT INTO ZWAMEDIAITEM (Z_PK, ZMESSAGE, ZMEDIALOCALPATH, ZFILESIZE, ZMOVIEDURATION,
 		                          ZAUTHORNAME, ZTITLE, ZMEDIAKEY, ZMETADATA, ZVCARDSTRING) VALUES
 			(1, 50, 'Media/x/a.jpg',  1234, 0, NULL, 'the receipt', ?1, ?2, 'image/jpeg'),
@@ -96,7 +97,8 @@ func importedMedia(t *testing.T, w *Writer) {
 			(5, 55, 'Media/x/e.jpg',  1234, 0, NULL, NULL,          NULL, NULL, NULL),
 			(6, 57, 'Media/x/f.mp4',  4000, 30, NULL, 'holiday',    ?1, ?2, 'video/mp4'),
 			(7, 58, 'Media/x/g.mp4',  500,  3, NULL, NULL,          ?1, ?2, 'video/mp4'),
-			(8, 59, 'Media/x/h.webp', 200,  0, NULL, NULL,          ?1, ?2, 'image/webp');
+			(8, 59, 'Media/x/h.webp', 200,  0, NULL, NULL,          ?1, ?2, 'image/webp'),
+			(9, 60, 'Media/x/i.pdf',  5555, 0, 'lease.pdf', 'please sign', ?1, ?2, 'application/pdf');
 		CREATE TABLE wa_image_text (rowid INTEGER PRIMARY KEY, ocr_text TEXT, description TEXT,
 			language TEXT, source TEXT, model TEXT, generated_at TEXT);
 		INSERT INTO wa_image_text VALUES (50, 'TOTAL 42.00', 'a supermarket receipt', 'en', 'photo', 'm', 't');`,
@@ -196,6 +198,30 @@ func TestForwardMedia(t *testing.T) {
 	}
 	if strings.Join(wire.fetched, ",") != "IMG,VOICE,PDF" {
 		t.Errorf("fetched = %q", wire.fetched)
+	}
+}
+
+// A captioned document is forwarded in the wrapper the app reads its
+// caption from, and recorded without it.
+func TestForwardCaptionedDocument(t *testing.T) {
+	w, root, wire := sendFixture(t)
+	importedMedia(t, w)
+	sent, err := Forward(context.Background(), root, "+971500000002", "CAPTIONED")
+	if err != nil || sent.Warning != "" {
+		t.Fatalf("%+v, %v", sent, err)
+	}
+	d := wire.msgs[0].GetDocumentWithCaptionMessage().GetMessage().GetDocumentMessage()
+	if d.GetCaption() != "please sign" || d.GetFileName() != "lease.pdf" || !d.GetContextInfo().GetIsForwarded() {
+		t.Errorf("message = %v", wire.msgs[0])
+	}
+	var typ int
+	var name, title string
+	if err := queryDB(t, w, `SELECT m.ZMESSAGETYPE, mi.ZAUTHORNAME, mi.ZTITLE FROM ZWAMESSAGE m
+		JOIN ZWAMEDIAITEM mi ON mi.ZMESSAGE = m.Z_PK WHERE m.ZSTANZAID = ?`, sent.ID).Scan(&typ, &name, &title); err != nil {
+		t.Fatal(err)
+	}
+	if typ != 8 || name != "lease.pdf" || title != "please sign" {
+		t.Errorf("row: type=%d name=%q title=%q", typ, name, title)
 	}
 }
 

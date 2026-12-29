@@ -193,14 +193,15 @@ func newMCPServer(dbPath string, o *oauth) *mcp.Server {
 	}, s.search)
 	addTool(mcpServer, &mcp.Tool{
 		Name: "send",
-		Description: "Send a WhatsApp text, image, video, GIF or voice note from the user's own account, or forward a message. " +
+		Description: "Send a WhatsApp text, image, video, GIF, document or voice note from the user's own account, or forward a message. " +
 			"Irreversible and seen by real people: send only what the user explicitly asked for, to the chat they " +
 			"named; ask if the wording or recipient is ambiguous. `to` is a phone number in international format " +
 			"or a chat JID (v_chats.jid — the only way to address a group). Give exactly one of: `text`, optionally " +
 			"with `reply_to` (the message must be in that chat and not deleted) and `mentions` (WhatsApp shows each " +
 			"name where the text has @<number>, and notifies them); `media_file` — a JPEG or PNG image or an MP4 " +
 			"video, shown in the chat as such, with `text` as its caption and the same options (place and device " +
-			"metadata is removed); `forward`, alone — text, link, image, video, " +
+			"metadata is removed); `document_file` — any file, shown as a document to download, with the same options " +
+			"(sent exactly as it is, metadata included); `forward`, alone — text, link, image, video, " +
 			"GIF, sticker, voice note or document, from any chat, only when the user named both the message and the " +
 			"destination (an expired attachment takes a few seconds more); or `voice_file`, optionally with `reply_to` — " +
 			"played in the chat like a note recorded in the app, and sent as it is, so convert other audio first. " +
@@ -436,6 +437,9 @@ type sendIn struct {
 	MediaFile   string `json:"media_file,omitempty" jsonschema:"optional: an image (JPEG or PNG, at most 16 MiB) or video (MP4: H.264 8-bit 4:2:0 + AAC, at most 90 MiB) to send, with text as its caption; other formats are refused. Its absolute path on the machine running whatskept, or a public https URL that downloads it directly. If whatskept runs on another machine, pass your local path anyway: the error gives a command that uploads it"`
 	GIF         bool   `json:"gif,omitempty" jsonschema:"optional, with media_file: play the MP4 as a looping GIF. It must have no audio track and be at most 16 MiB; convert a .gif file to such an MP4 first"`
 	PreviewFile string `json:"preview_file,omitempty" jsonschema:"optional, with a video media_file: a JPEG or PNG frame of it, given as above, shown in the chat until the video is downloaded. Recommended: without it the preview is blank"`
+	// DocumentFile sends any file as a document, Text being its caption.
+	DocumentFile string `json:"document_file,omitempty" jsonschema:"optional: a file of any type, at most 90 MiB, to send as a document, with text as its caption. For images and videos prefer media_file unless the user wants the file itself. Given as media_file is: an absolute path, or a public https URL that downloads it directly; if whatskept runs on another machine, pass your local path anyway"`
+	FileName     string `json:"file_name,omitempty" jsonschema:"optional, with document_file: the filename the recipient sees, with its extension. Default: the one in the path or URL"`
 }
 
 // send hands the message to the live process of the workspace the
@@ -444,6 +448,33 @@ func (s *server) send(ctx context.Context, req *mcp.CallToolRequest, in sendIn) 
 	root := filepath.Dir(s.dbPath)
 	if in.MediaFile == "" && (in.GIF || in.PreviewFile != "") {
 		return nil, live.Sent{}, errors.New("gif and preview_file go with media_file")
+	}
+	if in.DocumentFile == "" && in.FileName != "" {
+		return nil, live.Sent{}, errors.New("file_name goes with document_file")
+	}
+	if in.DocumentFile != "" {
+		if in.Forward != "" || in.MediaFile != "" || in.VoiceFile != "" {
+			return nil, live.Sent{}, errors.New("send one file, or forward a message — give only one of document_file, media_file, voice_file and forward")
+		}
+		d := live.Document{Name: in.FileName, Caption: in.Text, ReplyTo: in.ReplyTo, Mentions: in.Mentions}
+		src := in.DocumentFile
+		if ref, name, ok := strings.Cut(src, "/"); ok && strings.HasPrefix(ref, uploadPrefix) {
+			src = ref
+			if d.Name == "" {
+				d.Name = name
+			}
+		}
+		file, done, err := s.takeFile(ctx, req, "document_file", src, func(ctx context.Context, root, src string) (up string, err error) {
+			up, d.Name, err = live.TakeDocument(ctx, root, src, d.Name)
+			return up, err
+		})
+		if err != nil {
+			return nil, live.Sent{}, err
+		}
+		defer done()
+		d.File = file
+		sent, err := live.SendDocument(ctx, root, in.To, d)
+		return nil, sent, err
 	}
 	if in.VoiceFile != "" {
 		if in.Text != "" || in.Forward != "" || in.MediaFile != "" || len(in.Mentions) > 0 {

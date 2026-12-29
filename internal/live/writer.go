@@ -123,14 +123,9 @@ type plan struct {
 	Media *mediaPlan
 }
 
-// ftsText is what goes into messages_fts for this message.
-//
-// For a text message that is ZTEXT. For media it is the surface the
-// FTS rebuild would have folded in — the caption (via
-// ZWAMEDIAITEM.ZTITLE) or the document's filename (via wa_document) —
-// because ZTEXT stays NULL on media rows and indexing it there would
-// both diverge from the backup and be wiped by the next rebuild.
-func (p plan) ftsText() string {
+// summary is the text that stands for this message in the chat list:
+// its text, or an attachment's caption or else its filename.
+func (p plan) summary() string {
 	if p.Media == nil {
 		return p.Text
 	}
@@ -773,13 +768,14 @@ func (w *Writer) applyInsert(ctx context.Context, tx *sql.Tx, p plan) (Result, e
 	}
 
 	// FTS shares the rowid with ZWAMESSAGE.Z_PK — that's the contract
-	// v_messages and the search tool rely on. A forward's copied text
-	// is folded in the way enrichment folds its own.
-	if p.Media != nil && p.Media.CopyFrom != 0 {
+	// v_messages and the search tool rely on. An attachment's text —
+	// caption, filename, what a forward copied — is folded in the way
+	// enrichment folds its own.
+	if p.Media != nil {
 		if err := refreshFTSRow(tx, pk); err != nil {
 			return Result{}, err
 		}
-	} else if err := ftsInsert(ctx, tx, pk, p.ftsText()); err != nil {
+	} else if err := ftsInsert(ctx, tx, pk, p.Text); err != nil {
 		return Result{}, err
 	}
 
@@ -791,7 +787,7 @@ func (w *Writer) applyInsert(ctx context.Context, tx *sql.Tx, p plan) (Result, e
 		       ZLASTMESSAGE     = ?,
 		       ZLASTMESSAGEDATE = ?,
 		       ZLASTMESSAGETEXT = ?
-		 WHERE Z_PK = ?`, pk, cocoa, nullIfEmpty(p.ftsText()), chatPK); err != nil {
+		 WHERE Z_PK = ?`, pk, cocoa, nullIfEmpty(p.summary()), chatPK); err != nil {
 		return Result{}, fmt.Errorf("update session: %w", err)
 	}
 

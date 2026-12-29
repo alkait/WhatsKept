@@ -336,11 +336,14 @@ It prints `sent id=… chat=… ts=…` and exits 0 only once WhatsApp has
 accepted the message. Add `--reply-to <stanza-id>` after the text to
 quote an earlier message in that chat (`v_messages.stanza_id`; it must
 be in the database, in that chat, and not deleted).
+`whatskept send <chat> --document <file|https-url>` sends any file, up
+to 90 MiB, as a document — exactly as it is, metadata included — with
+`--name <filename>` for what the recipient sees and `--caption <text>`.
 `whatskept send <chat> --forward <stanza-id>` forwards a message from
 any chat instead — text, link, image, voice note or document, marked
 "Forwarded" for the recipient. An attachment no longer on WhatsApp's
 servers is re-uploaded by the user's phone first. The MCP server
-offers the same as its `send` tool, with `reply_to` and `forward`. Real people read these messages and they cannot be unsent — send
+offers the same as its `send` tool, with `reply_to`, `document_file` and `forward`. Real people read these messages and they cannot be unsent — send
 only what the user explicitly asked for, to the chat they named.
 
 ## Archiving a chat

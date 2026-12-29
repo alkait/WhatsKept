@@ -711,6 +711,59 @@ func TestMediaSent(t *testing.T) {
 	}
 }
 
+// TestDocumentSent sends a PDF and a non-PDF to the tester with
+// `whatskept send --document`, through the running live, and checks the
+// tester receives each under its name, and how each is recorded.
+func TestDocumentSent(t *testing.T) {
+	cfg := loadConfig(t)
+	stanza, _ := sendText(t, cfg, "document-reply-me")
+	db := openWorkspaceDB(t, cfg)
+	pk := waitForRow(t, db, stanza)
+
+	var testerChat string
+	if err := db.QueryRow(`SELECT cs.ZCONTACTJID FROM ZWAMESSAGE m
+		JOIN ZWACHATSESSION cs ON cs.Z_PK = m.ZCHATSESSION WHERE m.Z_PK = ?`, pk).Scan(&testerChat); err != nil {
+		t.Fatal(err)
+	}
+	pdf, err := filepath.Abs(filepath.Join("testdata", "doc.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	csv := filepath.Join(t.TempDir(), "numbers.csv")
+	if err := os.WriteFile(csv, []byte("a,b\n1,2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := buildWhatskept(t)
+	for _, c := range []struct {
+		name, want string
+		args       []string
+	}{
+		{"e2e lease.pdf", `document name="e2e lease.pdf" mime=application/pdf size=3524 pages=1 caption="e2e"`,
+			[]string{pdf, "--name", "e2e lease.pdf", "--caption", "e2e"}},
+		{"numbers.csv", `document name="numbers.csv" mime=text/csv size=8 pages=0 caption=""`, []string{csv}},
+	} {
+		out := whatskept(t, cfg, bin, append([]string{"send", testerChat, "--document"}, append(c.args, "--reply-to", stanza)...)...)
+		m := sentID.FindStringSubmatch(out)
+		if m == nil {
+			t.Fatalf("no stanza ID in send output: %s", out)
+		}
+		sent := waitForRow(t, db, m[1])
+		if got := tester(t, "await", m[1]); !strings.Contains(got, c.want) {
+			t.Errorf("tester received %q, want %s", strings.TrimSpace(got), c.want)
+		}
+		var typ int
+		var parent sql.NullInt64
+		var name string
+		if err := db.QueryRow(`SELECT m.ZMESSAGETYPE, m.ZPARENTMESSAGE, mi.ZAUTHORNAME FROM ZWAMESSAGE m
+			JOIN ZWAMEDIAITEM mi ON mi.ZMESSAGE = m.Z_PK WHERE m.Z_PK = ?`, sent).Scan(&typ, &parent, &name); err != nil {
+			t.Fatal(err)
+		}
+		if typ != 8 || parent.Int64 != pk || name != c.name {
+			t.Errorf("row: type=%d parent=%v name=%q", typ, parent, name)
+		}
+	}
+}
+
 // buildWhatskept builds the CLI from this checkout and returns its path.
 func buildWhatskept(t *testing.T) string {
 	t.Helper()

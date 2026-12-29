@@ -281,6 +281,9 @@ func runAwait(ctx context.Context, id string) error {
 		if d := v.Message.GetVideoMessage(); d != nil {
 			line += fmt.Sprintf(" video %dx%d seconds=%d gif=%v caption=%q", d.GetWidth(), d.GetHeight(), d.GetSeconds(), d.GetGifPlayback(), d.GetCaption())
 		}
+		if d := v.Message.GetDocumentMessage(); d != nil {
+			line += fmt.Sprintf(" document name=%q mime=%s size=%d pages=%d caption=%q", d.GetFileName(), d.GetMimetype(), d.GetFileLength(), d.GetPageCount(), d.GetCaption())
+		}
 		fmt.Println(line)
 		return nil
 	case <-time.After(60 * time.Second):

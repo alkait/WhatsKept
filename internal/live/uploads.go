@@ -26,13 +26,14 @@ import (
 const (
 	// SendMaxBytes caps an image, GIF or voice note.
 	SendMaxBytes = 16 << 20
-	// VideoMaxBytes caps a video: within the 100 MB a request may carry
+	// VideoMaxBytes caps a video or document: within the 100 MB a request may carry
 	// through common tunnels.
 	VideoMaxBytes = 90 << 20
 
 	uploadsMaxBytes = 500_000_000 // all files waiting, together
 	uploadKeep      = 10 * time.Minute
 	uploadSweep     = time.Minute
+	headBytes       = 512 // what tells a file's type
 )
 
 // transferTime is how long moving a file may take: over the slowest
@@ -45,37 +46,38 @@ func errOver(what string, limit int64) error {
 	return fmt.Errorf("%s is over %d MiB — compress it first", what, limit>>20)
 }
 
-// fileKind is what may be taken in: limit looks at a file's first bytes
+// FileKind is a kind of file that may be taken in: limit looks at a file's first bytes
 // and returns the size it may have, or refuses it; check looks at the
 // whole file.
-type fileKind struct {
+type FileKind struct {
 	limit func(head []byte) (int64, error)
 	check func(f *os.File) error
 }
 
 var (
-	voiceKind = fileKind{voiceLimit, func(f *os.File) error {
+	VoiceKind = FileKind{voiceLimit, func(f *os.File) error {
 		b, err := readSmall(f)
 		if err == nil {
 			_, err = prepareVoice(b)
 		}
 		return err
 	}}
-	mediaKind = fileKind{mediaLimit, func(f *os.File) error {
+	MediaKind = FileKind{mediaLimit, func(f *os.File) error {
 		_, err := prepareMedia(f, false, nil)
 		return err
 	}}
+	DocumentKind = FileKind{documentLimit, func(*os.File) error { return nil }}
 )
 
 // TakeVoice copies the audio to send as a voice note, from a file or an
 // https URL, into the workspace's uploads and returns its name there.
 func TakeVoice(ctx context.Context, root, src string) (string, error) {
-	return take(ctx, root, src, voiceKind)
+	return take(ctx, root, src, VoiceKind)
 }
 
 // TakeMedia does the same for an image, a video or a video's preview.
 func TakeMedia(ctx context.Context, root, src string) (string, error) {
-	return take(ctx, root, src, mediaKind)
+	return take(ctx, root, src, MediaKind)
 }
 
 func voiceLimit(head []byte) (int64, error) {
@@ -99,18 +101,14 @@ func mediaLimit(head []byte) (int64, error) {
 
 // TakeUpload does the same for a file an agent uploads: r, to be named
 // name.
-func TakeUpload(root, name string, r io.Reader, voice bool) error {
+func TakeUpload(root, name string, r io.Reader, kind FileKind) error {
 	if _, err := os.Stat(workspace.LiveEndpointPath(root)); err != nil {
 		return ErrNotRunning
-	}
-	kind := mediaKind
-	if voice {
-		kind = voiceKind
 	}
 	return storeUpload(root, name, "the file", r, kind)
 }
 
-func take(ctx context.Context, root, src string, kind fileKind) (name string, err error) {
+func take(ctx context.Context, root, src string, kind FileKind) (name string, err error) {
 	// Without live there is no use downloading or copying anything.
 	if _, err := os.Stat(workspace.LiveEndpointPath(root)); err != nil {
 		return "", ErrNotRunning
@@ -138,11 +136,11 @@ func take(ctx context.Context, root, src string, kind fileKind) (name string, er
 
 // storeUpload writes r, which errors call what, to a new upload. It
 // appears under its name only once whole and checked.
-func storeUpload(root, name, what string, r io.Reader, kind fileKind) error {
+func storeUpload(root, name, what string, r io.Reader, kind FileKind) error {
 	if !uploadName(name) {
 		return errNotUpload
 	}
-	head := make([]byte, 12)
+	head := make([]byte, headBytes)
 	n, err := io.ReadFull(r, head)
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return fmt.Errorf("%s: %w", what, err)

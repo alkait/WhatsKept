@@ -29,14 +29,22 @@ const (
 	uploadPrefix = "upload:" // marks an uploaded file in a send argument
 	uploadTTL    = 10 * time.Minute
 
-	kindVoiceUpload = "upload-voice"
-	kindMediaUpload = "upload-media"
+	kindVoiceUpload    = "upload-voice"
+	kindMediaUpload    = "upload-media"
+	kindDocumentUpload = "upload-document"
 
 	// baseHeader carries the origin a client reached us at to the tools,
 	// which see a request's headers only. Always set here, so a client's
 	// own is never believed.
 	baseHeader = "X-Whatskept-Base"
 )
+
+// uploadKinds is what each kind of ticket lets in.
+var uploadKinds = map[string]live.FileKind{
+	kindVoiceUpload:    live.VoiceKind,
+	kindMediaUpload:    live.MediaKind,
+	kindDocumentUpload: live.DocumentKind,
+}
 
 func withBase(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -51,11 +59,15 @@ func (s *server) uploadHelp(req *mcp.CallToolRequest, arg, path string) string {
 	if s.oauth == nil || req.Extra == nil || req.Extra.Header.Get(baseHeader) == "" {
 		return "Give the file's absolute path on this machine, or an https URL that downloads it."
 	}
-	kind := kindMediaUpload
-	if arg == "voice_file" {
-		kind = kindVoiceUpload
-	}
 	base, id := req.Extra.Header.Get(baseHeader), rand.Text()
+	kind, ref := kindMediaUpload, uploadPrefix+id
+	switch arg {
+	case "voice_file":
+		kind = kindVoiceUpload
+	case "document_file": // the reference keeps the filename
+		kind = kindDocumentUpload
+		ref += "/" + path[strings.LastIndexAny(path, `/\`)+1:]
+	}
 	ticket := s.oauth.sign(claims{Kind: kind, Name: id, Exp: s.oauth.now().Add(uploadTTL).Unix()})
 	host := base
 	if u, err := url.Parse(base); err == nil {
@@ -65,7 +77,7 @@ func (s *server) uploadHelp(req *mcp.CallToolRequest, arg, path string) string {
 		"{{path}}", "'"+strings.ReplaceAll(path, "'", `'\''`)+"'",
 		"{{url}}", base+uploadPath+ticket,
 		"{{arg}}", arg,
-		"{{ref}}", uploadPrefix+id,
+		"{{ref}}", ref,
 		"{{host}}", host,
 	).Replace(uploadSteps)
 }
@@ -75,13 +87,16 @@ func (s *server) uploadHelp(req *mcp.CallToolRequest, arg, path string) string {
 func (o *oauth) upload(root string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ticket := r.PathValue("ticket")
-		c, voice := o.verify(ticket, kindVoiceUpload)
-		if !voice {
-			var ok bool
-			if c, ok = o.verify(ticket, kindMediaUpload); !ok {
-				http.Error(w, "this upload address is not valid or has expired — call send again for a new one", http.StatusForbidden)
-				return
+		var c claims
+		valid := false
+		for kind := range uploadKinds {
+			if c, valid = o.verify(ticket, kind); valid {
+				break
 			}
+		}
+		if !valid {
+			http.Error(w, "this upload address is not valid or has expired — call send again for a new one", http.StatusForbidden)
+			return
 		}
 		if o.spent(c.Nonce) {
 			http.Error(w, "this upload address was already used — call send again for a new one", http.StatusConflict)
@@ -89,7 +104,7 @@ func (o *oauth) upload(root string) http.HandlerFunc {
 		}
 		// A stalled upload must not hold on forever.
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadTTL))
-		if err := live.TakeUpload(root, c.Name, r.Body, voice); err != nil {
+		if err := live.TakeUpload(root, c.Name, r.Body, uploadKinds[c.Kind]); err != nil {
 			status := http.StatusUnprocessableEntity
 			if errors.Is(err, live.ErrNotRunning) {
 				status = http.StatusServiceUnavailable
@@ -98,6 +113,10 @@ func (o *oauth) upload(root string) http.HandlerFunc {
 			return
 		}
 		o.spend(c.Nonce, c.Exp)
-		fmt.Fprintf(w, "accepted — nothing is sent yet: call send with %s%s\n", uploadPrefix, c.Name)
+		ref := uploadPrefix + c.Name
+		if c.Kind == kindDocumentUpload {
+			ref += "/<filename>"
+		}
+		fmt.Fprintf(w, "accepted — nothing is sent yet: call send with %s\n", ref)
 	}
 }

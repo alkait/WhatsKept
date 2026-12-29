@@ -17,6 +17,7 @@ import (
 type sendOpts struct {
 	chat, text, replyTo, forward, voice string
 	media, preview                      string
+	document, name                      string
 	gif                                 bool
 	mentions                            []string
 }
@@ -24,7 +25,8 @@ type sendOpts struct {
 // sendArgs parses send's arguments: <chat> --forward <stanza-id>;
 // <chat> --voice <file|url> optionally followed by one --reply-to;
 // <chat> --media <file|url> optionally followed by --caption, --gif,
-// --preview, --reply-to and --mention; or
+// --preview, --reply-to and --mention; <chat> --document <file|url>
+// optionally followed by --name, --caption, --reply-to and --mention; or
 // <chat> <text> followed by at most one --reply-to and any number of
 // --mention, each with a value.
 func sendArgs(args []string) (o sendOpts, ok bool) {
@@ -50,6 +52,11 @@ func sendArgs(args []string) (o sendOpts, ok bool) {
 			return
 		}
 		o.media, rest = args[2], args[3:]
+	case "--document":
+		if len(args) < 3 || args[2] == "" {
+			return
+		}
+		o.document, rest = args[2], args[3:]
 	default:
 		o.text = args[1]
 	}
@@ -64,8 +71,10 @@ func sendArgs(args []string) (o sendOpts, ok bool) {
 		switch {
 		case rest[0] == "--reply-to" && o.replyTo == "":
 			o.replyTo = rest[1]
-		case rest[0] == "--caption" && o.media != "" && o.text == "":
+		case rest[0] == "--caption" && (o.media != "" || o.document != "") && o.text == "":
 			o.text = rest[1]
+		case rest[0] == "--name" && o.document != "" && o.name == "":
+			o.name = rest[1]
 		case rest[0] == "--preview" && o.media != "" && o.preview == "":
 			o.preview = rest[1]
 		case rest[0] == "--mention" && o.voice == "":
@@ -108,6 +117,12 @@ func runSend(o sendOpts) error {
 			sent, err = live.SendMedia(ctx, root, o.chat, m)
 		}
 		live.Drop(root, m.File, m.Preview)
+	case o.document != "":
+		d := live.Document{Caption: o.text, ReplyTo: o.replyTo, Mentions: o.mentions}
+		if d.File, d.Name, err = live.TakeDocument(ctx, root, o.document, o.name); err == nil {
+			sent, err = live.SendDocument(ctx, root, o.chat, d)
+			live.Drop(root, d.File)
+		}
 	default:
 		sent, err = live.Send(ctx, root, o.chat, o.text, o.replyTo, o.mentions...)
 	}
