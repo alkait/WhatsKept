@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"whatskept/internal/chatdb"
 	"whatskept/internal/views"
 )
 
@@ -569,7 +570,7 @@ func TestRunDeletedMeanwhile(t *testing.T) {
 	var calls atomic.Int64
 	reply := perModel(&calls)
 	c, _ := newTestClient(t, 200, func(w http.ResponseWriter, r *http.Request) {
-		db, err := sql.Open("sqlite", dbPath)
+		db, err := chatdb.Open(dbPath) // waits for the run's own writes
 		if err != nil {
 			t.Error(err)
 		}
