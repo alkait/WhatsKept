@@ -10,7 +10,8 @@
 //
 // send, archive, read and list are the tools that are not queries: they
 // hand a message, an archive, read or list change to the `whatskept
-// live` process running beside the database, which makes it. The server
+// live` process running beside the database, which makes it. check_credit
+// has it fetch the OpenRouter balance. The server
 // itself still never writes.
 package mcpserve
 
@@ -170,7 +171,7 @@ func newMCPServer(dbPath string, o *oauth) *mcp.Server {
 		&mcp.Implementation{Name: "whatskept", Title: "WhatsKept", Version: Version},
 		&mcp.ServerOptions{Instructions: versionedInstructions()},
 	)
-	mcpServer.AddReceivingMiddleware(versionMiddleware)
+	mcpServer.AddReceivingMiddleware(s.versionMiddleware)
 	addTool(mcpServer, &mcp.Tool{
 		Name: "get_schema",
 		Description: "Return the database schema: every CREATE TABLE / CREATE VIEW / " +
@@ -238,6 +239,12 @@ func newMCPServer(dbPath string, o *oauth) *mcp.Server {
 			"the user's lists: change only what the user asked for. Deleting a list leaves its chats untouched; " +
 			"confirm before deleting one that has chats. A `warning` means the change was made but not stored: do not repeat it. Needs `whatskept live` running.",
 	}, s.list)
+	addTool(mcpServer, &mcp.Tool{
+		Name: "check_credit",
+		Description: "Get the user's current OpenRouter balance, which pays for making photos, videos, voice notes " +
+			"and PDFs searchable. Use it whenever they ask about their balance or say they've added credit; anything " +
+			"waiting for credit is then tried again within seconds. If it fails, explain why in plain everyday words. Needs `whatskept live` running.",
+	}, s.checkCredit)
 
 	return mcpServer
 }

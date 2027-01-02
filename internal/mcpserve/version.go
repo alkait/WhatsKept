@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -81,9 +82,10 @@ func staleTools() string {
 // versionMiddleware advertises tools_version on every tool, takes it
 // back off each call before the tool sees it, ends every successful
 // result with the serving version — and a notice when the call came
-// from an older tool list — and turns calls to removed tools, or with
+// from an older tool list, a newer release is out, or there is something
+// to say about credit (credit.go) — and turns calls to removed tools, or with
 // arguments the current tools reject, into the reconnect advice.
-func versionMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+func (s *server) versionMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		called := ""
 		if call, ok := req.(*mcp.CallToolRequest); ok && method == "tools/call" {
@@ -131,6 +133,7 @@ func versionMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 			note += "\nNOTICE: whatskept " + latest + " is available; this server runs " + Version +
 				". Tell the user, once in this conversation, to update whatskept where it is installed."
 		}
+		note += creditNotice(filepath.Dir(s.dbPath))
 		r.Content = append(r.Content, &mcp.TextContent{Text: note})
 		return r, nil
 	}

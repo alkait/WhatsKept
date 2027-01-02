@@ -38,6 +38,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"whatskept/internal/backup"
+	"whatskept/internal/enrich"
 	"whatskept/internal/workspace"
 )
 
@@ -120,6 +121,7 @@ type chatOps struct {
 	read       func(ctx context.Context, t archiveTarget, read bool) error
 	recordRead func(ctx context.Context, t archiveTarget, read bool) error
 	lists      *listOps
+	credit     func(ctx context.Context) (Credit, error) // nil when enrichment is off
 }
 
 type endpoint struct {
@@ -563,6 +565,20 @@ func startSend(root string, deliver deliverFunc, quote quoteFunc, source sourceF
 		writeJSON(rw, status, listReply{ListChange: out})
 	})
 
+	mux.HandleFunc("POST /"+token+"/credit", func(rw http.ResponseWriter, r *http.Request) {
+		if ops.credit == nil {
+			writeJSON(rw, http.StatusBadRequest, creditReply{Error: "`whatskept live` is running without an " +
+				"OpenRouter API key (" + enrich.APIKeyEnv + "), so there is no balance to check"})
+			return
+		}
+		c, err := ops.credit(r.Context())
+		if err != nil {
+			writeJSON(rw, http.StatusBadGateway, creditReply{Error: "the balance check failed: " + err.Error()})
+			return
+		}
+		writeJSON(rw, http.StatusOK, creditReply{Credit: c})
+	})
+
 	data, err := json.Marshal(endpoint{Addr: ln.Addr().String(), Token: token})
 	if err != nil {
 		ln.Close()
@@ -597,14 +613,29 @@ func writeJSON(rw http.ResponseWriter, status int, v any) {
 // for WhatsApp: nothing reaches the wire, stanza IDs are FAKE1, FAKE2…,
 // and messages and archive changes are recorded in the workspace
 // database as usual. A forwarded attachment is taken as still on the
-// CDN, with a fixed plaintext hash. Test support for the packages that
-// drive sends from outside — the CLI and the MCP server.
+// CDN, with a fixed plaintext hash, and every balance check finds $5.
+// Test support for the packages that drive sends from outside — the CLI
+// and the MCP server.
 func StartFakeSend(root string) (stop func(), err error) {
 	w := &Writer{dbPath: filepath.Join(root, backup.ChatStorageName), root: root}
 	if err := w.EnsureReady(context.Background()); err != nil {
 		return nil, err
 	}
 	var n atomic.Int64
+	ops := w.chatOps(func(context.Context, archiveTarget, bool) error { return nil },
+		func(context.Context, archiveTarget, bool) error { return nil },
+		&listOps{
+			state:  w.replicaState,
+			target: w.archiveTarget,
+			forms:  w.chatForms,
+			write:  func(context.Context, appstate.PatchInfo) error { return nil },
+			record: w.recordList,
+		})
+	ops.credit = func(context.Context) (Credit, error) {
+		c, balance := SavedCredit(root), 5.0
+		c.BalanceUSD, c.CheckedAt = &balance, time.Now().UTC()
+		return c, saveCredit(root, c)
+	}
 	return startSend(root,
 		func(context.Context, types.JID, *waE2E.Message) (types.MessageID, time.Time, error) {
 			return types.MessageID(fmt.Sprintf("FAKE%d", n.Add(1))), time.Now(), nil
@@ -626,15 +657,7 @@ func StartFakeSend(root string) (stop func(), err error) {
 				{JID: types.NewJID("971500000002", types.DefaultUserServer)},
 			}, nil
 		}},
-		w.chatOps(func(context.Context, archiveTarget, bool) error { return nil },
-			func(context.Context, archiveTarget, bool) error { return nil },
-			&listOps{
-				state:  w.replicaState,
-				target: w.archiveTarget,
-				forms:  w.chatForms,
-				write:  func(context.Context, appstate.PatchInfo) error { return nil },
-				record: w.recordList,
-			}))
+		ops)
 }
 
 // chatOps is the endpoint's chatOps over this writer, with archive and

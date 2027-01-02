@@ -442,6 +442,9 @@ func Run(ctx context.Context, root string) error {
 		}
 		return err
 	}
+	if enr != nil {
+		ops.credit = enr.checkCredit
+	}
 	record := ops.record
 	ops.record = func(ctx context.Context, t archiveTarget, archive bool) error {
 		err := record(ctx, t, archive)

@@ -20,6 +20,7 @@ already knows.
 ./.whatskept/settings.json   # portable workspace configuration (see below)
 ./.whatskept/session.db      # WhatsApp companion-device session (once `live` has linked)
 ./.whatskept/live.json       # live's send/archive/read/list endpoint + token (only while `live` runs; a secret)
+./.whatskept/openrouter_credit.json  # the balance `live` last saw, and what stopped enrichment
 ./.whatskept/uploads/        # private copies of files being sent; cleaned up by itself
 ./AGENTS.md                  # this guide (the source of truth)
 ./CLAUDE.md                  # one-line stub importing AGENTS.md
@@ -321,6 +322,11 @@ they want; don't silently default to either:
 - **Enrich-as-it-goes** (paid): live runs with `OPENROUTER_API_KEY`
   in its environment and enriches **its own captures** on arrival.
   Choosing this answer IS the go-ahead the paid-path rule requires.
+  It checks the OpenRouter balance at start and hourly. An error no
+  file gets past (no credit, a rejected key) is logged as `enrichment
+  STOPPED`; capture goes on, live tries a file again every 5 minutes
+  (at once on the MCP `check_credit` tool), and resumes by itself once one gets through. The MCP server warns
+  the user of a stop, and of a balance under $1.
 
 Either way, live never touches queued files from import or earlier
 sessions, however many there are; those always need `whatskept

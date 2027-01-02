@@ -56,6 +56,12 @@ func LiveEndpointPath(root string) string {
 	return filepath.Join(root, markerDir, "live.json")
 }
 
+// CreditPath returns where `whatskept live` keeps the OpenRouter balance
+// it last saw, and what stopped enrichment, for the MCP server to read.
+func CreditPath(root string) string {
+	return filepath.Join(root, markerDir, "openrouter_credit.json")
+}
+
 // UploadsDir returns where files on their way out wait to be sent.
 func UploadsDir(root string) string {
 	return filepath.Join(root, markerDir, "uploads")

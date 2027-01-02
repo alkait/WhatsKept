@@ -11,7 +11,9 @@ package live
 // after publishing a file; the loop wakes, drains everything currently
 // pending (queue ∩ ledger), and sleeps again. Rings during a sweep
 // collapse into one pending wake. A periodic backstop retries
-// transient failures and anything a crash left behind.
+// transient failures and anything a crash left behind — and, when an
+// error no file gets past (no credit, a rejected key) has stopped
+// enrichment, tries one file again, so it resumes by itself.
 
 import (
 	"context"
@@ -27,6 +29,7 @@ import (
 	"whatskept/internal/backup"
 	"whatskept/internal/chatdb"
 	"whatskept/internal/enrich"
+	"whatskept/internal/workspace"
 )
 
 const enrichBackstop = 5 * time.Minute
@@ -41,7 +44,7 @@ type enricher struct {
 	enriched int
 	failed   int
 	costUSD  float64
-	stopped  string // non-empty once a hard error ended the loop
+	credit   Credit // as saved in openrouter_credit.json
 }
 
 // startEnricher wires trickle enrichment if the key is present.
@@ -52,6 +55,7 @@ func startEnricher(ctx context.Context, root, dbPath string) (*enricher, error) 
 	if key == "" {
 		logf("enrichment: OFF — %s is not set; media queues in %s for `whatskept enrich`",
 			enrich.APIKeyEnv, backup.UnenrichedDir)
+		_ = os.Remove(workspace.CreditPath(root)) // from a run that had a key
 		return nil, nil
 	}
 	c := &enrich.Client{APIKey: key}
@@ -69,17 +73,16 @@ func startEnricher(ctx context.Context, root, dbPath string) (*enricher, error) 
 	}
 	db.Close()
 
-	e := &enricher{c: c, root: root, dbPath: dbPath, nudge: make(chan struct{}, 1)}
+	e := &enricher{c: c, root: root, dbPath: dbPath, nudge: make(chan struct{}, 1), credit: SavedCredit(root)}
 	mine, backlog, err := e.pending(nil)
 	if err != nil {
 		return nil, err
 	}
 	logf("enrichment: on — this session's captures only; %d straggler(s) adopted, %d backlog file(s) untouched (run `whatskept enrich` for those)",
 		len(mine), backlog)
-	if len(mine) > 0 {
-		e.Nudge()
-	}
+	e.Nudge() // also settles a stop saved by the last run
 	go e.loop(ctx)
+	go e.watchCredit(ctx)
 	return e, nil
 }
 
@@ -106,13 +109,6 @@ func (e *enricher) loop(ctx context.Context) {
 		case <-t.C:
 		}
 		e.sweep(ctx)
-		e.mu.Lock()
-		dead := e.stopped
-		e.mu.Unlock()
-		if dead != "" {
-			logf("enrichment STOPPED: %s — capture continues; queued files wait for `whatskept enrich`", dead)
-			return
-		}
 	}
 }
 
@@ -176,7 +172,18 @@ func (e *enricher) sweep(ctx context.Context) {
 		return
 	}
 	if len(mine) == 0 {
+		e.setStopped("", "")
 		return
+	}
+	// stuck records a stop with what waits for it now, this sweep's
+	// other failures and new arrivals included.
+	stuck := func(reason string) {
+		waiting, _, err := e.pending(db)
+		if err != nil {
+			logf("enrichment sweep: %v", err)
+			waiting = mine
+		}
+		e.setStopped(reason, describeQueue(waiting))
 	}
 	al := enrich.OpenLog(filepath.Join(e.root, backup.UnenrichedDir))
 	defer al.Close()
@@ -208,6 +215,7 @@ func (e *enricher) sweep(ctx context.Context) {
 			al.Line("%s %d skipped (not a PDF; file removed)", it.Kind, it.Rowid)
 		case out.Err == nil:
 			_ = os.Remove(it.Path)
+			e.setStopped("", "")
 			if err := chatdb.Write(ctx, db, func(tx *sql.Tx) error { return refreshFTSRow(tx, it.Rowid) }); err != nil {
 				logf("enrich %s %d: fts refresh failed: %v", it.Kind, it.Rowid, err)
 			}
@@ -217,12 +225,13 @@ func (e *enricher) sweep(ctx context.Context) {
 			e.enriched++
 			e.mu.Unlock()
 		case enrich.ClassOf(out.Err) == enrich.ClassHard:
-			// Invalid key, out of credits: no call can succeed. Stop
-			// enriching, keep capturing.
-			al.Line("live enrichment stopped: %v", out.Err)
-			e.mu.Lock()
-			e.stopped = out.Err.Error()
-			e.mu.Unlock()
+			// Invalid key, out of credits: no call can succeed. Leave
+			// the rest for the next ring or backstop, keep capturing.
+			reason := out.Err.Error()
+			if e.stoppedOn() != reason {
+				al.Line("live enrichment stopped: %v", out.Err)
+			}
+			stuck(reason)
 			return
 		case enrich.ClassOf(out.Err) == enrich.ClassPermanent:
 			if err := enrich.Quarantine(it.Path); err != nil {
@@ -240,6 +249,10 @@ func (e *enricher) sweep(ctx context.Context) {
 			al.Line("%s %d transient %v (still queued)", it.Kind, it.Rowid, out.Err)
 		}
 	}
+	// Nothing settled it either way: keep the count current.
+	if reason := e.stoppedOn(); reason != "" {
+		stuck(reason)
+	}
 }
 
 // status renders the heartbeat fragment; empty when enrichment is off.
@@ -250,7 +263,7 @@ func (e *enricher) status() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := fmt.Sprintf(" | enriched=%d enrich_failed=%d cost_usd=%.4f", e.enriched, e.failed, e.costUSD)
-	if e.stopped != "" {
+	if e.credit.Stopped != "" {
 		s += " ENRICHMENT-STOPPED"
 	}
 	return s

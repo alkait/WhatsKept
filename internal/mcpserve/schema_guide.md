@@ -54,11 +54,11 @@ answer — including "what's the latest thing posted" — LEFT JOIN
 Coverage is partial. Only say a message's content is unknown after
 checking both tables, and then say why:
 
-- Videos are enriched when live captures them, up to 15 MB and 2
+- Videos are turned into text when live captures them, up to 15 MB and 2
   minutes. Longer ones and those from the backup have no text, only a
   caption if there is one.
-- Stickers and GIFs from the backup have text only once an import has
-  enriched them.
+- Stickers and GIFs from the backup have text only once they have been
+  processed after an import.
 - An animated sticker is described from its first frame.
 
 ## Unread chats

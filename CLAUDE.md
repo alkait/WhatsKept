@@ -11,8 +11,9 @@ inside one, except `mcp`, which addresses the database file explicitly.
 `.whatskept/` contains `settings.json` — portable configuration,
 including the device/account binding — and, once `live` has linked,
 `session.db` (the companion-device session), plus `live.json` while
-`live` runs and `uploads/`, where a file being sent waits: a private
-copy, dropped after the send and swept after 10 minutes regardless.
+`live` runs, `openrouter_credit.json` once it has run with an OpenRouter
+key, and `uploads/`, where a file being sent waits: a private copy,
+dropped after the send and swept after 10 minutes regardless.
 All other state (the shared SQLite database, etc.) sits at the
 workspace root. Secrets come from `.env` or the environment, never from
 settings:
@@ -24,6 +25,10 @@ settings:
 - `whatskept live` — capture new messages as they arrive, enriched through
   the same pipeline. One the database can't take is retried, named in
   the log, and left unconfirmed so WhatsApp delivers it again.
+  With an OpenRouter key it checks the balance at start and hourly. An
+  error no file gets past stops enrichment, not capture; it tries one
+  again every 5 minutes and resumes by itself. Both are kept in
+  `.whatskept/openrouter_credit.json`.
 - `whatskept send <chat> <text> [--reply-to <stanza-id>] [--mention <phone|jid>]…` — send a text
   through the running `live`, which owns the connection and records the
   message; `--reply-to` quotes an earlier message in that chat;
@@ -75,6 +80,11 @@ settings:
   (`/mcp/upload/<ticket>`, signed, 10 minutes, one file, checked on
   arrival); the agent PUTs the file there and names it `upload:<id>`
   (`upload:<id>/<filename>` for a document).
+  `check_credit` has live fetch the OpenRouter balance now, and retry at
+  once if enrichment has stopped. While live
+  runs, results carry a notice when the balance is under $1 or
+  enrichment has stopped, with what waits. What the agent reads never
+  says "enrichment": it means nothing to users.
   Every tool result ends with the serving version, plus a notice for
   the agent to pass on when the call came from an older tool list
   (each tool carries a required `tools_version` argument naming the

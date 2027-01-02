@@ -171,8 +171,8 @@ func TestSweepQuarantinesPermanentFailure(t *testing.T) {
 	if err := queryDB(t, w, `SELECT COUNT(*) FROM wa_image_text`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("rows = %d, %v", n, err)
 	}
-	if e.failed != 1 || e.stopped != "" {
-		t.Errorf("failed=%d stopped=%q", e.failed, e.stopped)
+	if e.failed != 1 || e.credit.Stopped != "" {
+		t.Errorf("failed=%d stopped=%q", e.failed, e.credit.Stopped)
 	}
 }
 
@@ -183,10 +183,10 @@ func TestSweepStopsOnHardError(t *testing.T) {
 
 	e.sweep(context.Background())
 
-	if e.stopped == "" {
+	if e.credit.Stopped == "" {
 		t.Error("hard error did not stop the enricher")
 	}
-	// The file stays queued for a later `whatskept enrich`.
+	// The file stays queued for the next try.
 	if _, err := os.Stat(filepath.Join(root, backup.UnenrichedDir, "media", "1.jpg")); err != nil {
 		t.Errorf("file missing after hard stop: %v", err)
 	}
@@ -206,8 +206,8 @@ func TestSweepTransientKeepsQueued(t *testing.T) {
 	if err := queryDB(t, w, `SELECT COUNT(*) FROM wa_image_text`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("rows = %d, %v", n, err)
 	}
-	if e.stopped != "" || e.failed != 0 {
-		t.Errorf("stopped=%q failed=%d, want running with nothing failed", e.stopped, e.failed)
+	if e.credit.Stopped != "" || e.failed != 0 {
+		t.Errorf("stopped=%q failed=%d, want running with nothing failed", e.credit.Stopped, e.failed)
 	}
 }
 
